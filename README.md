@@ -1,0 +1,92 @@
+# 买价簿 · History Price
+
+自托管的个人日用品历史比价账本。电脑、手机、平板使用同一个网站，购买记录保存在服务端 SQLite 数据库中，不依赖浏览器存储。Django 负责登录、持久化和全部计价；前端仅负责录入与展示。不抓取电商价格，无需购物账号，也没有公开注册。
+
+## 怎么记、怎么比
+
+- 首次进入的账号拥有**抽纸、卷纸、洗衣液、柔顺剂**四个可编辑品类，购买记录初始为空。账号之间账本隔离。
+- **买前试算**不入账；只有明确保存实购才更新最低价和价格曲线。每种商品填分摊优惠和运费后的最终金额，不自动拆分混合订单。
+- 按件、按包和抽数、按总重量、按瓶／袋净含量四种模板。渠道与活动可以自填。原单保留购买日期、规格、实付及商品名。
+- 按同一品类、单位和筛选范围（渠道、活动、日期、商品名）计算最低价、曲线与持平总价。缺少规格的购买仍能在明细中查看、编辑，不补零画点。
+- 液体估算仅用于比价：**1 千克 ≈ 1 升，1 克 ≈ 1 毫升**。原包装单位不改；曲线菱形标估算、圆形标直接换算。按瓶数比价不使用这一假设。
+- 改名不迁移记录。移除品类保留只读历史，可恢复。彻底删除只对已移除品类开放：零笔实购二次确认；有实购须核对笔数、逐字输入品类名并确认。删除最后一个品类不会重新生成默认品类。
+- 选中明细可修改或删除单笔购买；两台设备同时编辑同一笔时，旧版本不能覆盖新版本。同一次保存重试不会重复记账。
+
+## Windows 本地启动
+
+以下在 **PowerShell、仓库根目录**执行。需要 Python（本项目使用 Python 3.14 测试），不需要 Node 或额外数据库服务。可先在本机完成验证，再部署到 Windows Server。
+
+~~~powershell
+py -3 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe init_instance.py
+.\.venv\Scripts\python.exe manage.py migrate --noinput
+.\.venv\Scripts\python.exe manage.py createsuperuser
+.\.venv\Scripts\python.exe serve.py
+~~~
+
+根据交互提示设置账号和强密码；没有默认账号或密码。打开 <http://127.0.0.1:8765/> 登录。停止进程、重新运行最后一条命令后账本仍保留。程序只监听本机回环地址，不将数据库或目录提供给浏览器。不要把 Django 开发服务器当作公网服务。
+
+### 实例目录和环境变量
+
+| 名称 | 用途 |
+|---|---|
+| PRICEBOOK_DATA_DIR | 存储数据库 ledger.sqlite3 与签名文件 secret.key。默认仓库下的 .local；长期部署建议显式指向仓库之外、仅服务账号可读写的专用目录。**先选目录，再执行初始化和迁移。** |
+| PRICEBOOK_PORT | Waitress 本机监听端口，默认 8765。 |
+| PRICEBOOK_PUBLIC_ORIGIN | 外部 HTTPS 来源，只填协议、域名及可选端口，不含路径。例如 https://price.example.invalid（占位示例）。留空仅用于本机 HTTP 验收。 |
+| PRICEBOOK_SECRET_KEY | 可选，从服务的机密管理配置提供；否则使用实例签名文件。不要把值写入仓库或公开启动脚本。 |
+
+初始化不会覆盖已有签名文件。Windows 上请为数据目录和备份设置 NTFS 权限，只给服务账号与备份管理员必要访问。
+
+## Windows Server 与 Lucky
+
+1. 为本实例选择数据目录、回环端口和独立域名。把上述环境变量配置给**实际运行后台的进程／服务账号**；当前 PowerShell 的变量不会自动传给后来创建的系统服务。
+2. 安装依赖、初始化、迁移并建立账号。使用能够托管控制台程序的服务管理器（如已有的 Windows 服务包装器），程序选本项目虚拟环境中的 python.exe，参数为 serve.py 的绝对路径，工作目录为仓库根。不要把普通 Python 脚本直接注册为原生 Windows 服务程序。
+3. Lucky 为比价域名终止 HTTPS，反向代理到同机回环地址和所选端口。保留外部 Host，并由代理**覆盖** X-Forwarded-Proto 为 https；不要透传客户端自报的协议头，不开放后台端口给公网。正式模式启用安全 Cookie 和 HTTPS 跳转。如反复跳转，核对协议头与域名，而不是关闭保护。
+4. 在原域名验证：未登录看不到历史和导出；登录后记一笔，在第二台设备登录同一账号可见；重启后台后记录仍在。无需改其他站点。本仓库不包含真实域名、账号、证书或 Lucky 配置。
+
+生产检查可运行 `python manage.py check --deploy`。应用不预设 HSTS（浏览器强制 HTTPS 的有效期），因此可能保留 `security.W004` 提醒。应先验证真实域名、证书和续期，再按自己的域名策略在 Lucky 的 HTTPS 响应上配置；不要未验证就启用子域覆盖或预加载。
+
+## 导出、备份与恢复
+
+页面上方“导出”下载**当前账号全部实购**的 UTF-8 CSV（含已移除品类），保留原包装、金额和默认计价结果。CSV 用于看表，不是可恢复完整实例的备份。
+
+完整数据库快照使用 SQLite 备份接口，带完整性、外键和应用表检查，目标必须是不存在的新文件：
+
+~~~powershell
+New-Item -ItemType Directory -Force backups
+.\.venv\Scripts\python.exe manage.py backup_book backups\book-snapshot.sqlite3
+~~~
+
+备份中含账号、密码哈希、会话及全部账本，按私密数据存放。签名文件与服务环境变量需**另行安全备份**，不要放 GitHub。
+
+**恢复到新目录，避免覆盖现场**：先停止该实例写入，保留原数据目录和当前备份。选择一个新目录，运行：
+
+~~~powershell
+New-Item -ItemType Directory -Force restore-check
+.\.venv\Scripts\python.exe manage.py restore_book backups\book-snapshot.sqlite3 restore-check\ledger.sqlite3
+$env:PRICEBOOK_DATA_DIR = (Resolve-Path restore-check).Path
+.\.venv\Scripts\python.exe init_instance.py
+.\.venv\Scripts\python.exe manage.py migrate --noinput
+.\.venv\Scripts\python.exe serve.py
+~~~
+
+使用只来自自有实例的可信备份。新签名密钥使旧登录会话失效，需要重新登录；也可按自己的密钥管理流程恢复原密钥。核对账号、品类、笔数和一笔已知最低价，再让正式服务指向已验证的恢复目录。恢复命令拒绝覆盖现有文件或直接替换运行库。
+
+## 开发验证
+
+~~~powershell
+.\.venv\Scripts\python.exe manage.py test book --noinput
+~~~
+
+测试使用独立数据库。覆盖包装换算、零价和缺失规格、估算来源、筛选、试算与保存、重复提交、编辑冲突、归档与清除、登录和账号隔离、CSV 及快照恢复。示例数字只用于测试，不会写入新用户的账本。前端无构建步骤、无外部 CDN。
+
+### 可选：独立浏览器端到端验收
+
+在装有 Python Playwright 的开发环境运行以下命令；应用服务仍使用项目虚拟环境。可通过 --browser 指定已有 Edge/Chromium 的程序路径；省略时须已为该 Playwright 环境安装 Chromium。浏览器测试库不是运行网站的依赖。
+
+~~~powershell
+python tools/browser_smoke.py --app-python .venv/Scripts/python.exe --browser (Join-Path ${env:ProgramFiles(x86)} 'Microsoft/Edge/Application/msedge.exe')
+~~~
+
+脚本仅使用自己创建的临时实例、随机口令和临时浏览器，不读取现有会话。它从登录页开始，检查记账、试算、筛选、导出、重启持久化、第二个登录上下文、两级删除和备份恢复；最后在本机模拟代理传入的 HTTPS 协议头。代理头验证不是对用户实际域名或业务机的上线验收。

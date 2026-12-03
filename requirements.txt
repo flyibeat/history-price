@@ -1,0 +1,5 @@
+Django==5.2.20
+waitress==3.0.2
+asgiref==3.13.0
+sqlparse==0.6.1
+tzdata==2026.6
