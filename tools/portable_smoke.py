@@ -108,7 +108,7 @@ def run(exe, browser, app_python=None):
     scratch=base/('run-'+uuid.uuid4().hex);scratch.mkdir()
     home=scratch/'便携 程序';home.mkdir();copy=home/'PriceBook.exe';shutil.copyfile(exe,copy)
     cwd=scratch/'unrelated-cwd';cwd.mkdir();tmp=scratch/'temp';tmp.mkdir();trap=scratch/'ignored-data-dir';env=limited_env(tmp,trap);port=local_port();url=f'http://127.0.0.1:{port}';data=home/'data'
-    admin='portable-owner';member='portable-member';a_phrase=secrets.token_urlsafe(28);m_phrase=secrets.token_urlsafe(28)
+    admin='portable-owner';member='portable-member';a_phrase='A!'+secrets.token_hex(2);m_phrase='M?'+secrets.token_hex(1)
     try:
         with running(copy,cwd,env,allow_default_conflict=True):
             assert tomllib.loads((data/'config.toml').read_text(encoding='utf-8'))['port']==8765
@@ -138,7 +138,7 @@ def run(exe, browser, app_python=None):
                     page.get_by_role('navigation').get_by_role('button',name='记一笔／试算').click();page.locator('#amount').fill('24');page.locator('#packs').fill('24');page.locator('#sheets').fill('100');expect(page.locator('#q-price')).to_have_text('1.00');page.locator('#paid-mode').click();page.locator('#b-channel').fill('便携验收');page.locator('#go').click();expect(page.locator('#chart .point')).to_have_count(1);expect(page.locator('#min')).to_have_text('1.00')
                     page.get_by_role('button',name='退出',exact=True).click();login(member,m_phrase);expect(page.get_by_role('link',name='账户管理')).to_have_count(0);expect(page.locator('#coverage')).to_contain_text('0 / 0');resp=page.goto(url+'/accounts/');assert resp.status==403
                     assert page.request.get(url+'/register/').status==404
-                    print('PASS admin creates child; child has separate ledger and cannot manage accounts',flush=True)
+                    print('PASS owner (6 characters) and child (4 characters) can sign in; child cannot manage accounts',flush=True)
                 moved=scratch/'搬迁 新位置';assert home.parent==moved.parent==scratch and not moved.exists();home.rename(moved);data=moved/'data';copy=moved/'PriceBook.exe'
                 with running(copy,cwd,env):
                     assert hashlib.sha256((data/'secret.key').read_bytes()).hexdigest()==key_hash and not (data/CODE).exists()

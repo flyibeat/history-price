@@ -80,3 +80,27 @@ class InstallationAccounts(TestCase):
         data=self.body('member');data.update(is_superuser='1',is_staff='1');r=self.client.post('/accounts/',data);self.assertEqual(r.status_code,302)
         member=U.objects.get(username='member');self.assertTrue(member.check_password(self.phrase));self.assertFalse(member.is_superuser or member.is_staff)
         self.client.force_login(member);self.assertNotContains(self.client.get('/'),'账户管理');self.assertEqual(self.client.get('/accounts/').status_code,403);self.assertEqual(self.client.post('/accounts/',self.body('other')).status_code,403);self.assertFalse(U.objects.filter(username='other').exists())
+
+    def test_short_passwords_are_accepted_for_owner_and_child(self):
+        from django.contrib.auth.password_validation import get_default_password_validators
+        actual={type(v).__name__ for v in get_default_password_validators()}
+        self.assertNotIn('MinimumLengthValidator',actual)
+        self.assertTrue({'CommonPasswordValidator','UserAttributeSimilarityValidator','NumericPasswordValidator'}<=actual)
+        onboarding.provision();pin=self.code.read_text().strip()
+        self.assertNotContains(self.client.get('/setup/'),'至少 12 个字符')
+        first='A!'+secrets.token_hex(2);child='M?'+secrets.token_hex(1)
+        self.assertEqual((len(first),len(child)),(6,4))
+        with self.captureOnCommitCallbacks(execute=True):
+            r=self.client.post('/setup/',{'username':'owner','setup_code':pin,'password1':first,'password2':first})
+        self.assertEqual(r.status_code,302);owner=get_user_model().objects.get(username='owner');self.assertTrue(owner.check_password(first))
+        self.client.force_login(owner);self.assertNotContains(self.client.get('/accounts/'),'至少 12 个字符')
+        r=self.client.post('/accounts/',{'username':'member','password1':child,'password2':child})
+        self.assertEqual(r.status_code,302);member=get_user_model().objects.get(username='member');self.assertTrue(member.check_password(child));self.assertFalse(member.is_superuser)
+
+    def test_empty_common_numeric_and_mismatched_inputs_still_fail(self):
+        admin=get_user_model().objects.create_user('owner',is_superuser=True,is_staff=True);self.client.force_login(admin)
+        for left,right in [('', ''), ('7'*6,'7'*6), ('password','password'), ('A!xy','B!xz')]:
+            with self.subTest(case=(bool(left),left==right)):
+                res=self.client.post('/accounts/',{'username':'unused-member','password1':left,'password2':right})
+                self.assertEqual(res.status_code,200);self.assertTrue(res.context['form'].errors)
+        self.assertFalse(get_user_model().objects.filter(username='unused-member').exists())
