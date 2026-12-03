@@ -36,3 +36,10 @@ class Purchase(models.Model):
         ordering = ['date','pk']
         constraints = [models.UniqueConstraint(fields=['category','entry_key'],name='book_unique_purchase_request')]
         indexes = [models.Index(fields=['category','date'],name='book_cat_date_idx')]
+
+
+class Installation(models.Model):
+    """Permanent first-owner claim state; deleting users must never reopen setup."""
+    id = models.PositiveSmallIntegerField(primary_key=True, default=1, editable=False)
+    nonce = models.CharField(max_length=64, blank=True, default='')
+    completed_at = models.DateTimeField(null=True, blank=True)

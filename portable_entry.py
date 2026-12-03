@@ -1,0 +1,17 @@
+"""No-argument portable executable entry. No service registration or system install."""
+from multiprocessing import freeze_support
+from pathlib import Path
+import sys
+
+if __name__=='__main__':
+    freeze_support()
+    import signal
+    if hasattr(signal, 'SIGBREAK'):
+        signal.signal(signal.SIGBREAK, signal.default_int_handler)
+    from pricebook.portable import main
+    home = Path(sys.executable).resolve().parent if getattr(sys,'frozen',False) else Path(__file__).resolve().parent
+    try:
+        main(home)
+    except Exception as error:
+        print('买价簿未能继续运行：'+str(error),file=sys.stderr,flush=True)
+        raise SystemExit(1) from None

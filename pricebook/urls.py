@@ -1,9 +1,10 @@
 from django.contrib.auth.views import LogoutView
 from django.urls import path
-from book import views as v
+from book import accounts, views as v
 
 urlpatterns = [
     path('',v.home,name='home'),path('login/',v.SignIn.as_view(),name='login'),
+    path('setup/',accounts.first_owner,name='first-owner'),path('accounts/',accounts.users,name='accounts'),
     path('logout/',LogoutView.as_view(),name='logout'),path('assets/<str:name>',v.asset),
     path('api/state/',v.ledger_state),path('api/categories/',v.create_category),
     path('api/category/<int:key>/',v.change_category),path('api/history/<int:key>/',v.history),

@@ -63,6 +63,14 @@ class SignIn(LoginView):
     template_name='login.html'
     redirect_authenticated_user=True
 
+    def dispatch(self,request,*args,**kwargs):
+        if not request.user.is_authenticated:
+            from .onboarding import pending
+            if pending():
+                from django.shortcuts import redirect
+                return redirect('first-owner')
+        return super().dispatch(request,*args,**kwargs)
+
     def post(self,request,*args,**kwargs):
         identity=request.META.get('REMOTE_ADDR','')+'|'+request.POST.get('username','')[:160].casefold()
         self.limit_key='login:'+hashlib.sha256(identity.encode()).hexdigest()

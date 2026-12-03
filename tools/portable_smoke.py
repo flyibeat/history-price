@@ -1,0 +1,160 @@
+"""Test the actual portable PE, with a separate Edge profile and only disposable data."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager
+import hashlib
+import os
+from pathlib import Path
+import secrets
+import shutil
+import signal
+import socket
+import sqlite3
+import subprocess
+import sys
+import tomllib
+import uuid
+from unittest.mock import patch
+from playwright.sync_api import sync_playwright, expect
+
+ROOT = Path(__file__).resolve().parents[1]
+CODE = '首次设置码.txt'
+
+
+def local_port():
+    with closing(socket.socket()) as s:
+        s.bind(('127.0.0.1', 0)); return s.getsockname()[1]
+
+
+def limited_env(tmp, trap):
+    # Only the test driver uses Python. No Python installation on the EXE child's PATH.
+    env={k:v for k,v in os.environ.items() if k.upper() in {'SYSTEMROOT','WINDIR','COMSPEC','USERPROFILE','LOCALAPPDATA','APPDATA','PATHEXT','NUMBER_OF_PROCESSORS','PROCESSOR_ARCHITECTURE','SYSTEMDRIVE'}}
+    windows=Path(os.environ['SystemRoot']);env.update(PATH=str(windows/'System32')+os.pathsep+str(windows),TEMP=str(tmp),TMP=str(tmp),TMPDIR=str(tmp),PRICEBOOK_DATA_DIR=str(trap),PRICEBOOK_PUBLIC_ORIGIN='https://unused.example.invalid',PRICEBOOK_PORT='1')
+    return env
+
+
+def decode(raw):
+    for enc in ('utf-8','gb18030'):
+        try:return raw.decode(enc)
+        except UnicodeDecodeError:pass
+    return raw.decode('utf-8','replace')
+
+
+def end_process(proc):
+    if proc.poll() is not None:return
+    # A one-file program has a bootloader AND a child. Do not kill by process name.
+    if os.name=='nt':
+        try:
+            proc.send_signal(signal.CTRL_BREAK_EVENT);proc.wait(timeout=3);return
+        except (OSError, subprocess.TimeoutExpired):pass
+        if proc.poll() is None:
+            tool=Path(os.environ['SystemRoot'])/'System32'/'taskkill.exe'
+            subprocess.run([str(tool),'/PID',str(proc.pid),'/T','/F'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=12)
+    else:proc.terminate()
+    proc.wait(timeout=12)
+
+
+@contextmanager
+def running(exe, cwd, env, allow_default_conflict=False):
+    proc=subprocess.Popen([str(exe)],cwd=cwd,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
+                          creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name=='nt' else 0)
+    def read_startup():
+        tail=[]
+        for raw in proc.stdout:
+            tail.append(decode(raw).strip());tail=tail[-12:]
+            if b'Listening on http://127.0.0.1:' in raw:return True,tail
+        return False,tail
+    pool=ThreadPoolExecutor(max_workers=1)
+    try:
+        ready,tail=pool.submit(read_startup).result(timeout=60)
+        if not ready:
+            log=exe.parent/'data'/'logs'/'backend.log'
+            msg=log.read_text(encoding='utf-8')[-1000:] if log.is_file() else ''
+            if not (allow_default_conflict and '无法监听 127.0.0.1:8765' in msg):
+                raise RuntimeError('EXE startup failed: '+' | '.join(tail)+' / '+msg)
+        yield ready
+    finally:
+        end_process(proc);pool.shutdown(wait=True);proc.stdout.close()
+
+
+def check_legacy_upgrade(app_python, exe, cwd, env, url):
+    data=exe.parent/'data'; dbfile=data/'ledger.sqlite3'
+    source_env=dict(os.environ, PRICEBOOK_DATA_DIR=str(data), PRICEBOOK_PUBLIC_ORIGIN='', PYTHONUTF8='1', PYTHONIOENCODING='utf-8')
+    for name in ('PRICEBOOK_SECRET_KEY','PRICEBOOK_PORTABLE_BOOT'): source_env.pop(name,None)
+    # Revert only the disposable fixture to the first release's actual migration.
+    result=subprocess.run([str(app_python),'-B','manage.py','migrate','book','0001','--noinput'],cwd=ROOT,env=source_env,capture_output=True,timeout=30)
+    if result.returncode: raise RuntimeError('Could not prepare legacy fixture: '+decode(result.stderr)[-500:])
+    with closing(sqlite3.connect(dbfile.as_uri()+'?mode=ro',uri=True)) as before:
+        assert before.execute("select count(*) from django_migrations where app='book' and name='0002_installation'").fetchone()==(0,)
+        assert before.execute('select count(*) from book_purchase').fetchone()==(1,)
+    with running(exe,cwd,env):
+        with closing(sqlite3.connect(dbfile.as_uri()+'?mode=ro',uri=True)) as upgraded:
+            assert upgraded.execute("select count(*) from django_migrations where app='book' and name='0002_installation'").fetchone()==(1,)
+            assert upgraded.execute('select count(*) from book_installation where completed_at is not null').fetchone()==(1,)
+            assert upgraded.execute('select count(*),sum(is_superuser) from auth_user').fetchone()==(2,1)
+            assert upgraded.execute('select cents from book_purchase').fetchone()==(2400,)
+        copies=list((data/'backups').glob('before-upgrade-*.sqlite3'));assert len(copies)==1
+        with closing(sqlite3.connect(copies[0].as_uri()+'?mode=ro',uri=True)) as backup:
+            assert backup.execute('pragma quick_check').fetchone()==('ok',)
+            assert backup.execute('select cents from book_purchase').fetchone()==(2400,)
+            assert backup.execute("select count(*) from django_migrations where app='book' and name='0002_installation'").fetchone()==(0,)
+        assert not (data/CODE).exists()
+    print('PASS genuine old schema upgrades with a pre-migration snapshot; users and purchase remain; setup stays closed',flush=True)
+
+
+def run(exe, browser, app_python=None):
+    if os.name!='nt':raise SystemExit('Requires Windows')
+    base=ROOT/'.local'/'portable-tests';base.mkdir(parents=True,exist_ok=True)
+    scratch=base/('run-'+uuid.uuid4().hex);scratch.mkdir()
+    home=scratch/'便携 程序';home.mkdir();copy=home/'PriceBook.exe';shutil.copyfile(exe,copy)
+    cwd=scratch/'unrelated-cwd';cwd.mkdir();tmp=scratch/'temp';tmp.mkdir();trap=scratch/'ignored-data-dir';env=limited_env(tmp,trap);port=local_port();url=f'http://127.0.0.1:{port}';data=home/'data'
+    admin='portable-owner';member='portable-member';a_phrase=secrets.token_urlsafe(28);m_phrase=secrets.token_urlsafe(28)
+    try:
+        with running(copy,cwd,env,allow_default_conflict=True):
+            assert tomllib.loads((data/'config.toml').read_text(encoding='utf-8'))['port']==8765
+            assert (data/'ledger.sqlite3').is_file() and (data/'secret.key').is_file() and (data/CODE).is_file()
+            assert not (cwd/'data').exists() and not trap.exists()
+        print('PASS bare exe creates sibling config, key, database and local setup proof',flush=True)
+        config=data/'config.toml';config.write_text(config.read_text(encoding='utf-8').replace('port = 8765',f'port = {port}'),encoding='utf-8')
+        key_hash=hashlib.sha256((data/'secret.key').read_bytes()).hexdigest();pin=(data/CODE).read_text(encoding='utf-8').strip()
+        with patch.dict(os.environ,{'TMP':str(tmp),'TEMP':str(tmp),'TMPDIR':str(tmp)}),sync_playwright() as pw:
+            br=pw.chromium.launch(headless=True,**({'executable_path':browser} if browser else {}));ctx=br.new_context(viewport={'width':375,'height':812});page=ctx.new_page();page.set_default_timeout(7500);errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
+            def login(u,phrase):
+                page.goto(url+'/');page.locator('[name=username]').fill(u);page.locator('[name=password]').fill(phrase);page.get_by_role('button',name='登录',exact=True).click();page.wait_for_url(url+'/');expect(page.locator('#h-cat option')).to_have_count(4)
+            def fields(pg,u,phrase):
+                pg.locator('[name=username]').fill(u);pg.locator('[name=password1]').fill(phrase);pg.locator('[name=password2]').fill(phrase)
+            try:
+                with running(copy,cwd,env):
+                    assert (data/CODE).read_text(encoding='utf-8').strip()==pin
+                    duplicate=subprocess.run([str(copy)],cwd=cwd,env=env,capture_output=True,timeout=30)
+                    assert duplicate.returncode!=0 and '同一数据目录' in decode(duplicate.stderr+duplicate.stdout)
+                    page.goto(url+'/');page.wait_for_url(url+'/setup/');expect(page.get_by_role('heading',name='创建首个管理员')).to_be_visible();assert pin not in page.content()
+                    stale=br.new_context();stale_page=stale.new_page();stale_page.goto(url+'/setup/');fields(stale_page,'second-owner',a_phrase);stale_page.locator('[name=setup_code]').fill(pin)
+                    fields(page,admin,a_phrase);page.locator('[name=setup_code]').fill('not-the-local-code');page.get_by_role('button',name='创建管理员').click();expect(page.get_by_text('设置码不正确。请从本实例的数据目录复制。')).to_be_visible()
+                    fields(page,admin,a_phrase);page.locator('[name=setup_code]').fill(pin);page.get_by_role('button',name='创建管理员').click();expect(page.get_by_role('button',name='登录',exact=True)).to_be_visible();assert not (data/CODE).exists()
+                    with stale_page.expect_response(lambda r:r.url==url+'/setup/' and r.request.method=='POST') as repeat:stale_page.get_by_role('button',name='创建管理员').click()
+                    assert repeat.value.status==404;stale.close();print('PASS wrong/stale code rejected; only one first admin; duplicate launch refused',flush=True)
+                    login(admin,a_phrase);page.get_by_role('link',name='账户管理').click();fields(page,member,m_phrase);page.get_by_role('button',name='创建子账户').click();expect(page.get_by_text('子账户已创建。')).to_be_visible();page.get_by_role('link',name='返回账本').click()
+                    page.get_by_role('navigation').get_by_role('button',name='记一笔／试算').click();page.locator('#amount').fill('24');page.locator('#packs').fill('24');page.locator('#sheets').fill('100');expect(page.locator('#q-price')).to_have_text('1.00');page.locator('#paid-mode').click();page.locator('#b-channel').fill('便携验收');page.locator('#go').click();expect(page.locator('#chart .point')).to_have_count(1);expect(page.locator('#min')).to_have_text('1.00')
+                    page.get_by_role('button',name='退出',exact=True).click();login(member,m_phrase);expect(page.get_by_role('link',name='账户管理')).to_have_count(0);expect(page.locator('#coverage')).to_contain_text('0 / 0');resp=page.goto(url+'/accounts/');assert resp.status==403
+                    assert page.request.get(url+'/register/').status==404
+                    print('PASS admin creates child; child has separate ledger and cannot manage accounts',flush=True)
+                moved=scratch/'搬迁 新位置';assert home.parent==moved.parent==scratch and not moved.exists();home.rename(moved);data=moved/'data';copy=moved/'PriceBook.exe'
+                with running(copy,cwd,env):
+                    assert hashlib.sha256((data/'secret.key').read_bytes()).hexdigest()==key_hash and not (data/CODE).exists()
+                    ctx.close();ctx=br.new_context(viewport={'width':1280,'height':850});page=ctx.new_page();page.on('pageerror',lambda e:errors.append(str(e)));page.set_default_timeout(7500)
+                    login(admin,a_phrase);expect(page.locator('#coverage')).to_contain_text('1 / 1');expect(page.locator('#min')).to_have_text('1.00');expect(page.locator('#chart .point')).to_have_count(1)
+                    with closing(sqlite3.connect((data/'ledger.sqlite3').as_uri()+'?mode=ro',uri=True)) as db:
+                        assert db.execute('select count(*),sum(is_superuser) from auth_user').fetchone()==(2,1)
+                        assert db.execute('select count(*) from book_purchase').fetchone()==(1,)
+                    assert not errors and not trap.exists() and not (cwd/'data').exists();log=(data/'logs'/'backend.log').read_text(encoding='utf-8');assert pin not in log and a_phrase not in log and m_phrase not in log
+                    print('PASS move whole directory and restart: accounts, key, original purchase and minimum retained',flush=True)
+            finally:ctx.close();br.close()
+        if app_python:check_legacy_upgrade(app_python,copy,cwd,env,url)
+        # Invalid configuration must remain untouched, not silently replaced or reset.
+        bad=data/'config.toml';bad.write_text('port = "invalid"\n',encoding='utf-8');r=subprocess.run([str(copy)],cwd=cwd,env=env,capture_output=True,timeout=30);assert r.returncode!=0 and bad.read_text(encoding='utf-8')=='port = "invalid"\n';assert not trap.exists();print('PASS damaged config fails closed; no alternate data directory',flush=True)
+    finally:
+        if scratch.resolve().parent==base.resolve():shutil.rmtree(scratch)
+
+if __name__=='__main__':
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--exe',required=True,type=Path);parser.add_argument('--browser');parser.add_argument('--app-python',type=Path,help='Optional source interpreter to create a disposable historical schema fixture');a=parser.parse_args();run(a.exe.resolve(strict=True),a.browser,a.app_python.resolve(strict=True) if a.app_python else None)

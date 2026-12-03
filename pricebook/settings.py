@@ -5,9 +5,10 @@ from urllib.parse import urlsplit
 from django.core.exceptions import ImproperlyConfigured
 from .paths import BASE, data_dir
 
-TESTING = len(sys.argv) > 1 and sys.argv[1] == 'test'
+TESTING = not getattr(sys, 'frozen', False) and len(sys.argv) > 1 and sys.argv[1] == 'test'
 DATA_DIR = data_dir()
-SECRET_KEY = os.environ.get('PRICEBOOK_SECRET_KEY', '').strip()
+WEB_SETUP = bool(getattr(sys, 'frozen', False)) or os.environ.get('PRICEBOOK_PORTABLE_BOOT') == '1'
+SECRET_KEY = '' if getattr(sys, 'frozen', False) else os.environ.get('PRICEBOOK_SECRET_KEY', '').strip()
 if not SECRET_KEY:
     if TESTING:
         SECRET_KEY = secrets.token_urlsafe(64)
