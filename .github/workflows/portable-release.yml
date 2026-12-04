@@ -36,6 +36,11 @@ jobs:
         run: python -B manage.py test book --noinput
       - name: Build the standalone executable
         run: python -B tools/build_portable.py
+      - name: Verify the embedded version matches the tag
+        shell: pwsh
+        run: |
+          $stamp = & ./dist/PriceBook.exe --version
+          if ($LASTEXITCODE -ne 0 -or $stamp -cne "PriceBook $env:GITHUB_REF_NAME") { throw 'EXE version and tag differ' }
       - name: Check PE architecture and packaged files
         run: python -B tools/audit_portable.py dist/PriceBook.exe
       # Keep the browser harness out of the build environment until after packaging.
@@ -46,6 +51,13 @@ jobs:
       - name: Exercise the actual executable and old database upgrade
         shell: pwsh
         run: python -B tools/portable_smoke.py --exe dist/PriceBook.exe --app-python (Get-Command python).Source
+      - name: Exercise direct HTTP and both proxied HTTPS origins
+        shell: pwsh
+        run: |
+          $openssl = (Get-Command openssl -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+          if (-not $openssl) { $openssl = Join-Path $env:ProgramFiles 'Git/usr/bin/openssl.exe' }
+          if (-not (Test-Path -LiteralPath $openssl -PathType Leaf)) { throw 'OpenSSL test dependency missing' }
+          python -B tools/network_smoke.py --exe dist/PriceBook.exe --openssl $openssl
       - name: Record tested executable hash
         id: hash
         shell: pwsh
@@ -85,6 +97,7 @@ jobs:
           {
             printf '%s\n\n' 'Windows x64 免安装版：下载下方的 **PriceBook.exe**（不是 Source code），放进可写文件夹，双击运行。'
             printf '%s\n\n' '首次打开控制台显示的网址，按提示创建管理员。升级前先关闭旧程序并备份，替换 EXE，保留同目录的 data 文件夹。'
+            printf '首次生成的 data/config.toml 含逐行注释的可信代理示例，默认不启用。旧配置不自动覆盖：[本版配置说明](%s/%s/blob/%s/README.md)。\n\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_SHA"
             printf 'SHA-256（PriceBook.exe）：\x60%s\x60\n\n' "$EXPECTED_SHA256"
             printf '[源码提交](%s/%s/commit/%s) · [构建及验收记录](%s/%s/actions/runs/%s)\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
           } > "$notes"

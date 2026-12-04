@@ -11,7 +11,7 @@ def inspect(exe):
     bundle=CArchiveReader(str(exe));names={k.replace('\\','/') for k in bundle.toc}
     inner=next(k for k in bundle.toc if k.lower().endswith('.pyz'));modules=set(bundle.open_embedded_archive(inner).toc)
     required={'assets/site.css','assets/app.js','templates/index.html','templates/login.html','templates/first_owner.html','templates/accounts.html'}
-    apps={'pricebook.middleware','pricebook.settings','pricebook.urls','pricebook.wsgi','book.apps','book.accounts','book.onboarding','book.migrations.0001_initial','book.migrations.0002_installation','django.contrib.auth.migrations.0001_initial','django.contrib.contenttypes.migrations.0001_initial','django.contrib.sessions.migrations.0001_initial','django.db.backends.sqlite3.base'}
+    apps={'pricebook.middleware','pricebook.network','pricebook.settings','pricebook.urls','pricebook.wsgi','book.apps','book.accounts','book.onboarding','book.migrations.0001_initial','book.migrations.0002_installation','django.contrib.auth.migrations.0001_initial','django.contrib.contenttypes.migrations.0001_initial','django.contrib.sessions.migrations.0001_initial','django.db.backends.sqlite3.base'}
     b={n for n in names if n.split('/')[0].lower() in {'.git','.venv','.local','data','backups','logs'} or n.rsplit('/',1)[-1].lower() in {'secret.key','config.toml','首次设置码.txt'} or n.lower().endswith(('.sqlite3','.sqlite3-wal','.sqlite3-shm','.db'))}
     b.update(n for n in modules if n=='book.tests' or n.startswith(('book.tests.','playwright.')))
     missing=(required-names)|(apps-modules)

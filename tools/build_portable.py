@@ -18,7 +18,7 @@ def build():
     run=ROOT/'build'/('portable-'+uuid.uuid4().hex)
     stage=run/'source';stage.mkdir(parents=True)
     # No VCS metadata, databases, real configs, credentials, tests or app instances.
-    files=['portable_entry.py','serve.py','manage.py','pricebook/__init__.py','pricebook/paths.py','pricebook/portable.py','pricebook/settings.py','pricebook/wsgi.py','pricebook/urls.py','pricebook/middleware.py','book/__init__.py','book/apps.py','book/models.py','book/views.py','book/accounts.py','book/onboarding.py','book/service.py','book/pricing.py','book/backup.py','assets/site.css','assets/app.js','templates/index.html','templates/login.html','templates/first_owner.html','templates/accounts.html']
+    files=['portable_entry.py','serve.py','manage.py','pricebook/__init__.py','pricebook/paths.py','pricebook/portable.py','pricebook/settings.py','pricebook/wsgi.py','pricebook/urls.py','pricebook/middleware.py','pricebook/network.py','book/__init__.py','book/apps.py','book/models.py','book/views.py','book/accounts.py','book/onboarding.py','book/service.py','book/pricing.py','book/backup.py','assets/site.css','assets/app.js','templates/index.html','templates/login.html','templates/first_owner.html','templates/accounts.html']
     files.extend(str(f.relative_to(ROOT)) for f in sorted((ROOT/'book'/'migrations').glob('*.py')))
     for rel in files:
         src=ROOT/rel;dest=stage/rel
@@ -28,7 +28,7 @@ def build():
     for k in ('PYTHONPATH','PYTHONHOME','PRICEBOOK_PORTABLE_BOOT'):env.pop(k,None)
     # The analysis-only key is ephemeral, never a source/data file or a runtime default.
     argv=[sys.executable,'-B','-m','PyInstaller','--noconfirm','--onefile','--console','--noupx','--name','PriceBook','--distpath',str(run/'out'),'--workpath',str(run/'work'),'--specpath',str(run/'spec'),'--paths',str(stage),'--add-data',str(stage/'assets')+':assets','--add-data',str(stage/'templates')+':templates']
-    for mod in ['pricebook.settings','pricebook.middleware','pricebook.urls','pricebook.wsgi','book.apps','book.views','book.accounts','book.onboarding','book.migrations.0001_initial','book.migrations.0002_installation','django.db.backends.sqlite3.base','django.core.management.commands.migrate','django.contrib.auth.backends','django.template.backends.django','django.template.loaders.filesystem','django.template.loaders.app_directories','django.template.loaders.cached','django.forms.renderers','django.contrib.sessions.backends.db','django.contrib.auth.password_validation']:
+    for mod in ['pricebook.settings','pricebook.middleware','pricebook.network','pricebook.urls','pricebook.wsgi','book.apps','book.views','book.accounts','book.onboarding','book.migrations.0001_initial','book.migrations.0002_installation','django.db.backends.sqlite3.base','django.core.management.commands.migrate','django.contrib.auth.backends','django.template.backends.django','django.template.loaders.filesystem','django.template.loaders.app_directories','django.template.loaders.cached','django.forms.renderers','django.contrib.sessions.backends.db','django.contrib.auth.password_validation']:
         argv+=['--hidden-import',mod]
     for package in ['django.contrib.auth.migrations','django.contrib.contenttypes.migrations','django.contrib.sessions.migrations']:
         argv+=['--collect-submodules',package]

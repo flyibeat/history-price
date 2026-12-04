@@ -12,6 +12,10 @@ if __name__=='__main__':
     import signal
     if hasattr(signal, 'SIGBREAK'):
         signal.signal(signal.SIGBREAK, signal.default_int_handler)
+    from pricebook import __version__
+    if sys.argv[1:] == ['--version']:
+        print(f'PriceBook v{__version__}', flush=True)
+        raise SystemExit(0)
     from pricebook.portable import main
     home = Path(sys.executable).resolve().parent if getattr(sys,'frozen',False) else Path(__file__).resolve().parent
     try:

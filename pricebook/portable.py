@@ -1,6 +1,8 @@
 """Portable bootstrap. Never infer writable storage from cwd or the one-file bundle."""
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from dataclasses import dataclass
+from ipaddress import IPv4Network, IPv6Network, ip_address, ip_network
 import logging
 from logging.handlers import RotatingFileHandler
 import os
@@ -12,9 +14,32 @@ from urllib.parse import urlsplit
 import uuid
 
 DEFAULT_CONFIG = '''# 买价簿便携版：修改配置前先退出程序；下次启动生效。
-# 只监听本机，不会把 data 目录作为网站文件提供。
+# 后台端口，不必与公网 HTTPS 端口相同。默认只监听本机，不会自动修改防火墙。
 port = 8765
-# 可选：已有 HTTPS 反向代理的外部来源。不含路径，默认仅本地使用。
+# 如需手机用 HTTP 直连，改为服务器实际的内网 IP；程序会同时保留 127.0.0.1。
+# 例：listen_host = "192.0.2.10"（示意地址，请替换）。此项选本机网卡，不筛选访问者。
+# HTTP 不加密密码或账本，只在可信内网或加密隧道使用，勿将此端口直接暴露到公网。
+listen_host = "127.0.0.1"
+
+# 可信反向代理：只填直接连接买价簿后台的代理地址，不填手机、电脑等访客的 IP。
+# 不用反代：保持下面的示例全部注释；名单为空，不影响正常直连。
+# 使用反代：只去掉所需地址行开头的 #，换成实际地址。保留英文双引号和逗号，不要另写第二个 trusted_proxies。
+# 除 127.0.0.1 外，以下均为文档专用示例地址，不能原样用作实际代理地址。
+# 单个 IP 和 CIDR 网段可以混填。优先写单个 IP；只有整段设备都应被信任时才填网段，且须写网络地址。
+trusted_proxies = [
+    # "127.0.0.1",         # 同机 Lucky，且通过 127.0.0.1 回源
+    # "192.0.2.20",      # 第一台独立反代的 IP（示例）
+    # "192.0.2.21",      # 第二台独立反代的 IP（示例）
+    # "198.51.100.0/24",     # IPv4 代理网段（示例）；只信任一台时填其 IP，不加 /24
+    # "2001:db8:10::/64",  # IPv6 代理网段（示例）；不用 IPv6 就保留注释
+]
+# 多个 HTTPS 域名和外部端口由 Lucky 路由，无需在这里填写。Lucky 须只转发已配置的站点，
+# 保留外部 Host（包括非默认端口），并覆盖 X-Forwarded-Proto 为 https。不需要 X-Forwarded-For。
+# 使用可信反代或内网监听时，下方 public_origin 必须留空。
+
+# 旧版单入口 HTTPS 模式（只监听本机、trusted_proxies 留空）。反代时填浏览器地址栏里的 HTTPS 来源：协议 + 域名或 IP + 可选端口，不要路径、账号或通配符。
+# 例：public_origin = "https://price.example.com" 或 "https://price.example.com:8443"。
+# 仅在反代终止 HTTPS 且回传 X-Forwarded-Proto: https 时填写；纯本机使用留空 ""。
 public_origin = ""
 '''
 
@@ -23,6 +48,43 @@ def create_only(path, text, encoding='utf-8'):
     fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     with os.fdopen(fd, 'w', encoding=encoding, newline='\n') as out:
         out.write(text)
+
+
+@dataclass(frozen=True)
+class PortableConfig:
+    port: int
+    public_origin: str
+    listen_host: str = '127.0.0.1'
+    trusted_proxies: tuple[IPv4Network | IPv6Network, ...] = ()
+
+
+def _listen_address(value):
+    if not isinstance(value, str) or '%' in value:
+        raise ValueError('listen_host 须为本机网卡的 IPv4 或 IPv6 地址。')
+    try:
+        address = ip_address(value.strip())
+    except ValueError as error:
+        raise ValueError('listen_host 须为本机网卡的 IPv4 或 IPv6 地址，不带端口。') from error
+    if address.is_unspecified or address.is_multicast:
+        raise ValueError('listen_host 须指定实际网卡地址，不能使用所有网卡或组播地址。')
+    return str(address)
+
+
+def _proxy_networks(values):
+    if not isinstance(values, list):
+        raise ValueError('trusted_proxies 须为 IP 或 CIDR 字符串数组；不使用代理时填 []。')
+    networks = []
+    for value in values:
+        if not isinstance(value, str) or '%' in value:
+            raise ValueError('trusted_proxies 每项须为单个 IP 或 CIDR 网络地址。')
+        try:
+            network = ip_network(value.strip(), strict=True)
+        except ValueError as error:
+            raise ValueError('trusted_proxies 每项须为单个 IP 或 CIDR 网络地址（网段不带主机位）。') from error
+        if not network.prefixlen:
+            raise ValueError('trusted_proxies 不可将所有地址设为可信代理；直连不需要加入此名单。')
+        networks.append(network)
+    return tuple(dict.fromkeys(networks))
 
 
 def config_for(root):
@@ -37,8 +99,8 @@ def config_for(root):
         values = tomllib.loads(file.read_text(encoding='utf-8-sig'))
     except (UnicodeError, tomllib.TOMLDecodeError) as error:
         raise ValueError('config.toml 不是有效的 UTF-8 TOML，未覆盖。') from error
-    if set(values) - {'port','public_origin'}:
-        raise ValueError('config.toml 只支持 port 和 public_origin，未改动原配置。')
+    if set(values) - {'port', 'public_origin', 'listen_host', 'trusted_proxies'}:
+        raise ValueError('config.toml 只支持 port、public_origin、listen_host 和 trusted_proxies，未改动原配置。')
     port = values.get('port', 8765)
     if type(port) is not int or not 1 <= port <= 65535:
         raise ValueError('config.toml 的 port 须为 1–65535 的整数。')
@@ -51,7 +113,11 @@ def config_for(root):
                 or u.query or u.fragment or u.path or '*' in u.netloc or any(ch.isspace() for ch in origin)):
             raise ValueError('public_origin 须为合法的 HTTPS 来源，不含路径或账号。')
         _ = u.port  # validates range and format
-    return port, origin
+    listen_host = _listen_address(values.get('listen_host', '127.0.0.1'))
+    proxies = _proxy_networks(values.get('trusted_proxies', []))
+    if origin and (proxies or listen_host != '127.0.0.1'):
+        raise ValueError('旧版 public_origin 不可和内网监听或可信反代名单混用；新模式请将 public_origin 留空。')
+    return PortableConfig(port, origin, listen_host, proxies)
 
 
 @contextmanager
@@ -94,7 +160,8 @@ def startup(root, logger):
     if ready.exists() and (not db.is_file() or db.stat().st_size==0 or not key.is_file() or not (root/'config.toml').is_file()):
         raise ValueError('已建实例缺少原配置、数据库或签名文件；请恢复 data 备份，未创建空账本。')
     existed = db.is_file() and db.stat().st_size>0
-    port, origin = config_for(root)
+    config = config_for(root)
+    port, origin = config.port, config.public_origin
     if existed and not key.is_file(): raise ValueError('现有数据库缺少 secret.key，请核对实例目录；未生成替代密钥。')
     if not key.exists():create_only(key, secrets.token_urlsafe(64)+'\n', 'ascii')
     os.environ['DJANGO_SETTINGS_MODULE']='pricebook.settings'
@@ -125,14 +192,17 @@ def startup(root, logger):
     need_owner=provision()
     if not ready.exists():create_only(ready,'pricebook-portable\n')
     logger.info('数据目录初始化完成；准备监听端口 %d。',port)
+    from pricebook import __version__
+    print(f'买价簿 v{__version__}', flush=True)
     print('数据目录：'+str(root), flush=True)
     if need_owner:print('首次使用：请在网页创建管理员，设置码见 data/首次设置码.txt。',flush=True)
-    from serve import run
+    from serve import listener_endpoints, run
     try:
-        run(port)
+        run(port, listen_host=config.listen_host, trusted_proxies=config.trusted_proxies)
     except OSError as error:
-        if getattr(error, 'winerror', None) in (10048,10013) or error.errno in (48,98):
-            raise RuntimeError(f'无法监听 127.0.0.1:{port}；端口已占用或禁止绑定，请核对 data/config.toml。') from error
+        if getattr(error, 'winerror', None) in (10048, 10013, 10049) or error.errno in (48, 49, 98, 99):
+            targets = '、'.join(listener_endpoints(config.listen_host, port))
+            raise RuntimeError(f'无法监听 {targets}；请检查端口是否被占用、地址是否属于本机以及 data/config.toml。') from error
         raise
 
 

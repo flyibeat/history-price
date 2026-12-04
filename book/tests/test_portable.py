@@ -12,7 +12,7 @@ from django.test import Client, SimpleTestCase, TestCase, override_settings
 from book import onboarding
 from book.models import Installation
 from pricebook.paths import data_dir
-from pricebook.portable import config_for
+from pricebook.portable import PortableConfig, config_for
 
 
 class PortableFiles(SimpleTestCase):
@@ -43,13 +43,71 @@ with patch('pricebook.portable.main', start):
 
     def test_config_is_created_once_and_invalid_input_never_replaced(self):
         with TemporaryDirectory() as d:
-            folder=Path(d);self.assertEqual(config_for(folder),(8765,''))
-            f=folder/'config.toml';f.write_text('port = 9000\npublic_origin = ""\n',encoding='utf-8-sig');self.assertEqual(config_for(folder),(9000,''))
+            folder=Path(d);self.assertEqual(config_for(folder),PortableConfig(8765, ''))
+            f=folder/'config.toml';f.write_text('port = 9000\npublic_origin = ""\n',encoding='utf-8-sig');self.assertEqual(config_for(folder),PortableConfig(9000, ''))
             for bad in ('port = true','port = 0','port = 70000','port = "x"','public_origin = "http://wrong.example"','unsupported = 1','[not toml'):
                 with self.subTest(bad=bad):
                     f.write_text(bad,encoding='utf-8')
                     with self.assertRaises(ValueError):config_for(folder)
                     self.assertEqual(f.read_text(encoding='utf-8'),bad)
+
+
+    def test_generated_proxy_examples_are_disabled_and_individually_usable(self):
+        samples = {'127.0.0.1': '127.0.0.1/32', '192.0.2.20': '192.0.2.20/32',
+                   '192.0.2.21': '192.0.2.21/32', '198.51.100.0/24': '198.51.100.0/24',
+                   '2001:db8:10::/64': '2001:db8:10::/64'}
+        with TemporaryDirectory() as d:
+            root = Path(d); file = root / 'config.toml'
+            self.assertEqual(config_for(root), PortableConfig(8765, ''))
+            template = file.read_bytes().decode('utf-8')
+            selections = [(), *((item,) for item in samples), tuple(samples)]
+            for addresses in selections:
+                with self.subTest(addresses=addresses):
+                    chosen = template
+                    for address in addresses:
+                        marker = f'# "{address}",'
+                        self.assertEqual(sum(line.lstrip().startswith(marker) for line in chosen.splitlines()), 1)
+                        chosen = chosen.replace(marker, f'"{address}",', 1)
+                    file.write_bytes(chosen.encode('utf-8'))
+                    parsed = config_for(root)
+                    self.assertEqual(tuple(map(str, parsed.trusted_proxies)), tuple(samples[a] for a in addresses))
+                    self.assertEqual(file.read_bytes(), chosen.encode('utf-8'))
+
+    def test_mixed_access_config_supports_peers_and_keeps_old_files(self):
+        with TemporaryDirectory() as d:
+            root = Path(d)
+            file = root / 'config.toml'
+            for text in ('port = 9010\n', 'port = 9010\npublic_origin = "https://prices.example.invalid:8443"\n'):
+                file.write_text(text, encoding='utf-8')
+                previous = file.read_bytes()
+                config = config_for(root)
+                self.assertEqual((config.port, config.listen_host, config.trusted_proxies), (9010, '127.0.0.1', ()))
+                self.assertEqual(config.public_origin, 'https://prices.example.invalid:8443' if 'https://' in text else '')
+                self.assertEqual(file.read_bytes(), previous)
+            text = 'listen_host="192.0.2.10"\ntrusted_proxies=["192.0.2.9", "192.0.2.9/32", "2001:db8:10::/64"]'
+            file.write_text(text, encoding='utf-8')
+            config = config_for(root)
+            self.assertEqual(config.listen_host, '192.0.2.10')
+            self.assertEqual(tuple(map(str, config.trusted_proxies)), ('192.0.2.9/32', '2001:db8:10::/64'))
+
+    def test_invalid_network_config_fails_without_rewriting(self):
+        with TemporaryDirectory() as d:
+            root = Path(d); file = root / 'config.toml'
+            for text in ('listen_host="not-an-ip"', 'listen_host="::"', 'listen_host="0.0.0.0"', 'listen_host=false',
+                         'trusted_proxies="127.0.0.1"', 'trusted_proxies=[42]', 'trusted_proxies=["*"]',
+                         'trusted_proxies=["192.0.2.9/24"]', 'trusted_proxies=["::/0"]',
+                         'public_origin="https://old.example.invalid"\ntrusted_proxies=["127.0.0.1"]',
+                         'public_origin="https://old.example.invalid"\nlisten_host="192.0.2.20"'):
+                with self.subTest(text=text):
+                    file.write_bytes(text.encode('utf-8'))
+                    with self.assertRaises(ValueError): config_for(root)
+                    self.assertEqual(file.read_bytes(), text.encode('utf-8'))
+
+    def test_listener_preserves_loopback_and_formats_ipv6(self):
+        from serve import listener_endpoints
+        self.assertEqual(listener_endpoints('127.0.0.1', 8765), ['127.0.0.1:8765'])
+        self.assertEqual(listener_endpoints('192.0.2.7', 8765), ['127.0.0.1:8765', '192.0.2.7:8765'])
+        self.assertEqual(listener_endpoints('2001:db8::7', 8765), ['127.0.0.1:8765', '[2001:db8::7]:8765'])
 
 
 class InstallationAccounts(TestCase):
