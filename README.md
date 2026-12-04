@@ -14,6 +14,8 @@
 
 ## Windows 免安装便携版
 
+从 [最新发行版](https://github.com/flyibeat/history-price/releases/latest) 下载 **[PriceBook.exe（Windows x64）](https://github.com/flyibeat/history-price/releases/latest/download/PriceBook.exe)**，不用下载源码压缩包。正式版本标签（如 `v0.1.0`）会触发 GitHub 的 Windows 构建；测试和成品验收通过后才发布 EXE，其 SHA-256 见发行说明。普通分支推送不发版。
+
 把 `PriceBook.exe` 放进一个固定且可写的文件夹，直接双击，保持窗口运行。按窗口显示的地址打开浏览器；全新实例默认 `http://127.0.0.1:8765/`。不需要在运行机器上安装 Python、配置环境变量、建库或注册系统服务。只能让同一个实例运行一次；关闭窗口即停止。
 
 - 首次启动自动创建 EXE 同级的 `data/`：`config.toml` 是端口和可选 HTTPS 来源，`ledger.sqlite3` 是数据库，`secret.key` 是实例签名文件。`logs/backend.log` 记录启动问题。工作目录改变不会把账本切换到别处。

@@ -1,0 +1,91 @@
+name: Windows portable release
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+permissions: {}
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Test and build Windows x64
+    if: ${{ !github.event.deleted }}
+    runs-on: windows-2025
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+    outputs:
+      exe_sha256: ${{ steps.hash.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.14.7'
+          architecture: x64
+      - name: Install locked build dependencies
+        run: python -m pip install --disable-pip-version-check -r requirements-build.txt
+      - name: Run Django tests
+        run: python -B manage.py test book --noinput
+      - name: Build the standalone executable
+        run: python -B tools/build_portable.py
+      - name: Check PE architecture and packaged files
+        run: python -B tools/audit_portable.py dist/PriceBook.exe
+      # Keep the browser harness out of the build environment until after packaging.
+      - name: Install browser test driver
+        run: python -m pip install --disable-pip-version-check playwright==1.64.0
+      - name: Install matching Chromium
+        run: python -m playwright install chromium
+      - name: Exercise the actual executable and old database upgrade
+        shell: pwsh
+        run: python -B tools/portable_smoke.py --exe dist/PriceBook.exe --app-python (Get-Command python).Source
+      - name: Record tested executable hash
+        id: hash
+        shell: pwsh
+        run: |
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath dist/PriceBook.exe).Hash.ToLowerInvariant()
+          "sha256=$hash" >> $env:GITHUB_OUTPUT
+      - name: Hand off only the tested executable
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: windows-x64-portable
+          path: dist/PriceBook.exe
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  release:
+    name: Publish verified EXE
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: windows-x64-portable
+          path: release
+      - name: Verify the handoff and publish to the existing tag
+        shell: bash
+        env:
+          EXPECTED_SHA256: ${{ needs.build.outputs.exe_sha256 }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          printf '%s  %s\n' "$EXPECTED_SHA256" 'release/PriceBook.exe' | sha256sum --check --strict -
+          notes="$RUNNER_TEMP/release-notes.md"
+          {
+            printf '%s\n\n' 'Windows x64 免安装版：下载下方的 **PriceBook.exe**（不是 Source code），放进可写文件夹，双击运行。'
+            printf '%s\n\n' '首次打开控制台显示的网址，按提示创建管理员。升级前先关闭旧程序并备份，替换 EXE，保留同目录的 data 文件夹。'
+            printf 'SHA-256（PriceBook.exe）：\x60%s\x60\n\n' "$EXPECTED_SHA256"
+            printf '[源码提交](%s/%s/commit/%s) · [构建及验收记录](%s/%s/actions/runs/%s)\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
+          } > "$notes"
+          gh release create "$GITHUB_REF_NAME" release/PriceBook.exe --repo "$GITHUB_REPOSITORY" --verify-tag --title "买价簿 $GITHUB_REF_NAME · Windows x64" --notes-file "$notes"

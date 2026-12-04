@@ -5,6 +5,10 @@ import sys
 
 if __name__=='__main__':
     freeze_support()
+    # Redirected Windows streams can default to an ANSI code page without Chinese.
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None and not stream.isatty():
+            stream.reconfigure(encoding='utf-8', errors='backslashreplace')
     import signal
     if hasattr(signal, 'SIGBREAK'):
         signal.signal(signal.SIGBREAK, signal.default_int_handler)

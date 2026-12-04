@@ -1,5 +1,6 @@
 import os
 import secrets
+import subprocess
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -15,6 +16,25 @@ from pricebook.portable import config_for
 
 
 class PortableFiles(SimpleTestCase):
+    def test_redirected_entry_outputs_utf8_even_with_a_western_code_page(self):
+        # Exercise both pipes without touching an instance or claiming a port.
+        entry = Path(__file__).resolve().parents[2] / 'portable_entry.py'
+        program = """
+import runpy, sys
+from unittest.mock import patch
+def start(_):
+    print('数据目录')
+    raise ValueError('模拟错误')
+with patch('pricebook.portable.main', start):
+    runpy.run_path(sys.argv[1], run_name='__main__')
+"""
+        result = subprocess.run([sys.executable, '-B', '-c', program, str(entry)],
+                                cwd=entry.parent, capture_output=True, timeout=20,
+                                env={**os.environ, 'PYTHONUTF8': '0', 'PYTHONIOENCODING': 'cp1252:strict'})
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout.decode('utf-8').strip(), '数据目录')
+        self.assertEqual(result.stderr.decode('utf-8').strip(), '买价簿未能继续运行：模拟错误')
+
     def test_frozen_data_belongs_to_exe_not_cwd_or_env(self):
         with TemporaryDirectory() as d:
             exe=Path(d)/'中文 目录'/'PriceBook.exe';exe.parent.mkdir()
