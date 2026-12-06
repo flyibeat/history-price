@@ -39,8 +39,17 @@ jobs:
       - name: Verify the embedded version matches the tag
         shell: pwsh
         run: |
-          $stamp = & ./dist/PriceBook.exe --version
-          if ($LASTEXITCODE -ne 0 -or $stamp -cne "PriceBook $env:GITHUB_REF_NAME") { throw 'EXE version and tag differ' }
+          if (-not (Test-Path -LiteralPath $env:RUNNER_TEMP -PathType Container)) { throw 'Runner temp directory unavailable' }
+          $env:TEMP = $env:RUNNER_TEMP
+          $env:TMP = $env:RUNNER_TEMP
+          $stamp = @(& ./dist/PriceBook.exe --version)
+          $versionExit = $LASTEXITCODE
+          $expected = "PriceBook $env:GITHUB_REF_NAME"
+          $actual = ($stamp -join '|')
+          $actual = $actual.Substring(0, [Math]::Min(160, $actual.Length))
+          Write-Output "Version check: exit=$versionExit; stdout-lines=$($stamp.Count); actual=$($actual | ConvertTo-Json -Compress); expected=$expected"
+          if ($versionExit -ne 0) { throw "EXE --version exited $versionExit" }
+          if ($stamp.Count -ne 1 -or $stamp[0] -cne $expected) { throw 'EXE version and tag differ' }
       - name: Check PE architecture and packaged files
         run: python -B tools/audit_portable.py dist/PriceBook.exe
       # Keep the browser harness out of the build environment until after packaging.
