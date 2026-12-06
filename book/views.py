@@ -111,7 +111,7 @@ def ledger_state(request):return JsonResponse(service.state(request.user))
 @api('POST')
 def create_category(request):
     b=body(request);book=service.notebook(request.user);name=pr.clean_text(b.get('name'),'品类名称',32);tpl=b.get('template')
-    if not isinstance(tpl,str) or tpl not in pr.TEMPLATES:raise pr.Invalid('请选择计价方式。')
+    if not isinstance(tpl,str) or tpl not in pr.TEMPLATES:raise pr.Invalid('请选择包装信息样式。')
     try:
         with transaction.atomic():c=Category.objects.create(book=book,name=name,name_key=pr.name_key(name),template=tpl)
     except IntegrityError:raise Conflict('已有同名品类（含已移除），可恢复或另起名称。') from None
@@ -178,7 +178,7 @@ def change_purchase(request,key,pk):
             if b.get('confirm') is not True:raise pr.Invalid('请确认删除此笔实购。')
             item.delete();return JsonResponse({'deleted':True})
         if b.get('action')!='update':raise pr.Invalid('未知的实购操作。')
-        for k,v in service.purchase_fields(c,b).items():setattr(item,k,v)
+        for k,v in service.purchase_fields(c,b,item).items():setattr(item,k,v)
         item.version+=1;item.save()
     return JsonResponse({'id':item.pk,'version':item.version})
 
@@ -194,8 +194,8 @@ def export_csv(request):
     response=HttpResponse(content_type='text/csv; charset=utf-8')
     response['Content-Disposition']='attachment; filename="price-notebook.csv"'
     response.write('\ufeff');writer=csv.writer(response)
-    writer.writerow(['品类','品类状态','商品','购买日期','渠道','活动','实付总额（元）','包装原规格','默认计价单位','默认单价','是否估算'])
+    writer.writerow(['品类','品类状态','商品','购买日期','渠道','活动','实付总额（元）','包装原规格','本次计价单位','本次数量','本次单价'])
     for r in Purchase.objects.select_related('category').filter(category__book__owner=request.user).order_by('date','pk').iterator():
-        c=r.category;u=pr.units_for(c)[0];rate=pr.calc(c,r.spec,r.cents,u)
-        writer.writerow([safe_cell(v) for v in [c.name,'已移除' if c.archived else '可用',r.product,r.date.isoformat(),r.channel,r.promo,pr.money(r.cents),pr.describe(c,r.spec),pr.UNITS[u][2],pr.fixed(rate.value,pr.UNITS[u][3]) if rate else '','是' if rate and rate.estimated else '否']])
+        c=r.category;u=r.unit;rate=pr.rate_for(u,r.quantity,r.cents,u)
+        writer.writerow([safe_cell(v) for v in [c.name,'已移除' if c.archived else '可用',r.product,r.date.isoformat(),r.channel,r.promo,pr.money(r.cents),pr.describe(c,r.spec),pr.UNITS[u][2],r.quantity,pr.fixed(rate.value,pr.UNITS[u][3])]])
     return response

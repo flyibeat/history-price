@@ -17,7 +17,7 @@ class PriceRules(SimpleTestCase):
     def test_roll_weight_is_total(self):
         c=cat('weight',True);s=p.validate_spec(c,{'grams':'1800','count':18})
         self.assertEqual(p.calc(c,s,2520,'kilo').value,14);self.assertEqual(p.calc(c,s,2520,'roll').value,Fraction(7,5))
-        with self.assertRaises(p.Invalid):p.calc(c,s,2520,'liter')
+        self.assertEqual(p.calc(c,s,2520,'liter').value,14);self.assertTrue(p.calc(c,s,2520,'liter').estimated)
     def test_liquid_both_directions_preserve_label(self):
         c=cat('liquid');s=p.validate_spec(c,{'bottles':2,'per':'1.50','measure':'kg'});v=p.validate_spec(c,{'bottles':1,'per':500,'measure':'mL'})
         self.assertEqual(p.calc(c,s,3300,'kilo').value,11);self.assertFalse(p.calc(c,s,3300,'kilo').estimated)

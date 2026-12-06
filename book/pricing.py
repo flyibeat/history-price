@@ -9,7 +9,7 @@ from fractions import Fraction
 TEMPLATES = {'piece':'按件','paper':'按包和抽数','weight':'按总重量','liquid':'按瓶／袋净含量'}
 MEASURES = {'kg':'千克','g':'克','L':'升','mL':'毫升'}
 # Base dimension, units of that dimension, display label, displayed decimals.
-UNITS = {'hundred':('sheets',100,'元/百抽',2),'sheet':('sheets',1,'元/抽',4),'pack':('packs',1,'元/包',2),'gram':('g',1,'元/克',4),'kilo':('g',1000,'元/千克',2),'liter':('ml',1000,'元/升',2),'ml':('ml',1,'元/毫升',4),'roll':('rolls',1,'元/卷',2),'piece':('pieces',1,'元/件',2),'bottle':('bottles',1,'元/瓶（袋）',2)}
+UNITS = {'hundred':('sheets',100,'元/百抽',2),'sheet':('sheets',1,'元/抽',4),'pack':('packs',1,'元/包',2),'gram':('g',1,'元/克',4),'kilo':('g',1000,'元/千克',2),'jin':('g',500,'元/斤',2),'liter':('ml',1000,'元/升',2),'ml':('ml',1,'元/毫升',4),'roll':('rolls',1,'元/卷',2),'piece':('pieces',1,'元/件',2),'bottle':('bottles',1,'元/瓶（袋）',2)}
 LIQUID_RULE = '1 千克 ≈ 1 升（1 克 ≈ 1 毫升）'
 
 
@@ -56,12 +56,27 @@ def quantity(v,label,*,integer=False,optional=False):
     return int(x) if integer else format(x.normalize(),'f')
 
 
-def units_for(cat):
-    if cat.template=='piece':return ['piece']
-    if cat.template=='paper':return ['hundred','pack','sheet','gram']
-    if cat.template=='weight':return ['kilo','gram','roll' if cat.roll else 'piece']
-    if cat.template=='liquid':return ['liter','ml','kilo','gram','bottle'] if cat.measure in ('L','mL') else ['kilo','gram','liter','ml','bottle']
-    raise Invalid('不支持的计价方式。')
+def units_for(cat=None):
+    # Packaging styles never restrict the units a person may record or compare.
+    return list(UNITS)
+
+
+def default_unit(cat):
+    # Keep historical first-screen choices as a convenience, never as a restriction.
+    if cat.template=='piece':return 'piece'
+    if cat.template=='paper':return 'hundred'
+    if cat.template=='weight':return 'kilo'
+    if cat.template=='liquid':return 'liter' if cat.measure in ('L','mL') else 'kilo'
+    return 'piece'
+
+
+def selected_quantity(raw_unit, raw_quantity):
+    if not isinstance(raw_unit, str) or raw_unit not in UNITS:
+        raise Invalid('请选择本次计价单位。')
+    text=str(raw_quantity).strip()
+    if not re.fullmatch(r'(?:[0-9]{1,18}(?:\.[0-9]{1,8})?|\.[0-9]{1,8})',text) or not 0<Decimal(text)<=10**18:
+        raise Invalid('本次数量须大于零，最多八位小数。')
+    return raw_unit, format(Decimal(text).normalize(),'f')
 
 
 def validate_spec(cat,raw):
@@ -74,14 +89,48 @@ def validate_spec(cat,raw):
         u=raw.get('measure')
         if not isinstance(u,str) or u not in MEASURES:raise Invalid('请选择包装实际标注的单位。')
         return {'bottles':q('bottles','瓶／袋数',integer=True),'per':q('per','每份净含量'),'measure':u}
-    raise Invalid('不支持的计价方式。')
+    raise Invalid('不支持的包装信息样式。')
+
+
+def entry_spec(cat, raw):
+    # Packaging is optional context for new purchases, not a unit constraint.
+    if raw is None:return {}
+    if not isinstance(raw,dict):raise Invalid('包装规格须为有效表单。')
+    fields={'piece':[('pieces','总件数',True)],
+            'paper':[('packs','总包数',True),('sheets','每包抽数',True),('grams','总净重',False)],
+            'weight':[('grams','总净重',False),('count','卷数或件数',True)],
+            'liquid':[('bottles','瓶／袋数',True),('per','每份净含量',False)]}
+    if cat.template not in fields:raise Invalid('不支持的包装信息样式。')
+    out={}
+    for key,label,integer in fields[cat.template]:
+        val=quantity(raw.get(key),label,integer=integer,optional=True)
+        if val is not None:out[key]=val
+    if cat.template=='liquid' and 'per' in out:
+        unit=raw.get('measure')
+        if not isinstance(unit,str) or unit not in MEASURES:raise Invalid('请选择包装实际标注的单位。')
+        out['measure']=unit
+    return out
 
 
 def describe(cat,s):
-    if cat.template=='piece':return f"共 {s['pieces']} 件"
-    if cat.template=='paper':return f"{s['packs']} 包 × {s['sheets']} 抽"+(f" · 总净重 {s['grams']} 克" if s.get('grams') else '')
-    if cat.template=='weight':return f"总净重 {s['grams']} 克"+(f" · {s['count']} {'卷' if cat.roll else '件'}" if s.get('count') else '')
-    return f"{s['bottles']} 瓶（袋） × {s['per']} {MEASURES[s['measure']]}"
+    if not s:return '未补充包装信息'
+    if cat.template=='piece':return f"共 {s['pieces']} 件" if s.get('pieces') else '未补充包装信息'
+    if cat.template=='paper':
+        parts=[]
+        if s.get('packs'):parts.append(f"{s['packs']} 包")
+        if s.get('sheets'):parts.append(f"{s['sheets']} 抽")
+        text=' × '.join(parts)
+        if s.get('grams'):text+=(' · ' if text else '')+f"总净重 {s['grams']} 克"
+        return text or '未补充包装信息'
+    if cat.template=='weight':
+        parts=[]
+        if s.get('grams'):parts.append(f"总净重 {s['grams']} 克")
+        if s.get('count'):parts.append(f"{s['count']} {'卷' if cat.roll else '件'}")
+        return ' · '.join(parts) or '未补充包装信息'
+    parts=[]
+    if s.get('bottles'):parts.append(f"{s['bottles']} 瓶（袋）")
+    if s.get('per') and s.get('measure') in MEASURES:parts.append(f"{s['per']} {MEASURES[s['measure']]}" )
+    return ' × '.join(parts) or '未补充包装信息'
 
 
 def denominators(cat,s):
@@ -99,14 +148,39 @@ class Rate:
     estimated: bool
 
 
+def legacy_amounts(cat, spec):
+    # Migration alone may retain extra measured dimensions from old packaging.
+    return {key:format(Decimal(value).normalize(),'f') for key,value in denominators(cat,spec).items() if value is not None}
+
+
+def rate_for(source_unit, source_quantity, paid_cents, target_unit, legacy=None):
+    if source_unit not in UNITS or target_unit not in UNITS:raise Invalid('请选择有效的计价单位。')
+    source_dim,source_scale=UNITS[source_unit][:2]
+    target_dim,target_scale=UNITS[target_unit][:2]
+    base=(source_quantity if isinstance(source_quantity,Fraction) else Fraction(Decimal(str(source_quantity))))*source_scale
+    if base<=0:raise Invalid('本次数量须大于零。')
+    if source_dim==target_dim:
+        amount,estimated=base,False
+    elif legacy and legacy.get(target_dim) is not None:
+        amount,estimated=Fraction(Decimal(str(legacy[target_dim]))),False
+    elif target_dim in ('g','ml'):
+        opposite='ml' if target_dim=='g' else 'g'
+        if source_dim==opposite:
+            amount,estimated=base,True
+        elif legacy and legacy.get(opposite) is not None:
+            amount,estimated=Fraction(Decimal(str(legacy[opposite]))),True
+        else:return None
+    else:return None
+    if amount<=0:raise Invalid('订单的换算数量须大于零。')
+    return Rate(Fraction(paid_cents*target_scale,100)/amount,amount,estimated)
+
+
 def calc(cat,s,paid_cents,unit):
-    if unit not in units_for(cat):raise Invalid('此品类不支持所选计价单位。')
-    key,scale,_,_=UNITS[unit];q=denominators(cat,s);amount=q.get(key);estimated=False
-    if amount is None and cat.template=='liquid' and key in ('g','ml'):
-        amount=q.get('ml' if key=='g' else 'g');estimated=amount is not None
-    if not amount:return None
-    amount=Fraction(amount)
-    return Rate(Fraction(paid_cents*scale,100)/amount,amount,estimated)
+    # Old packaging-based helper is retained for historical regression tests.
+    amounts=legacy_amounts(cat,s)
+    source='liter' if cat.template=='liquid' and s['measure'] in ('L','mL') else default_unit(cat)
+    key,scale=UNITS[source][:2]
+    return rate_for(source,Fraction(Decimal(amounts[key]))/scale,paid_cents,unit,amounts)
 
 
 def fixed(v,dp):

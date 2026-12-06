@@ -31,6 +31,9 @@ class Purchase(models.Model):
     entry_key = models.UUIDField(default=uuid.uuid4,editable=False)
     cents = models.PositiveBigIntegerField()
     spec = models.JSONField()  # Packaging as entered; no density assumption is persisted.
+    unit = models.CharField(max_length=12)  # Unit selected for this purchase, independent of category.
+    quantity = models.CharField(max_length=64)  # Exact decimal string, including migrated fractions.
+    legacy_quantities = models.JSONField(default=dict)  # Historical packaging measurements only.
     version = models.PositiveIntegerField(default=1)
     class Meta:
         ordering = ['date','pk']

@@ -16,7 +16,7 @@ class LedgerAPI(TestCase):
         self.client.force_login(self.a);self.categories=self.client.get('/api/state/').json()['categories'];self.c=self.categories[0];self.k=self.c['id']
     def post(self,url,b,client=None):return (client or self.client).post(url,b,content_type='application/json')
     def buy(self,amount='24.00',packs=24,sheets=100,**kw):
-        data=dict(request_id=str(uuid.uuid4()),date='2025-11-11',channel='示例店',promo='双十一',product='家庭装',amount=amount,spec=dict(packs=packs,sheets=sheets));data.update(kw)
+        data=dict(request_id=str(uuid.uuid4()),date='2025-11-11',channel='示例店',promo='双十一',product='家庭装',amount=amount,unit='hundred',quantity=str(packs*sheets/100),spec=dict(packs=packs,sheets=sheets));data.update(kw)
         r=self.post(f'/api/buy/{self.k}/',data);self.assertEqual(r.status_code,201,r.content);return r.json()['id']
     def mut(self,key,action,**kwargs):
         c=Category.objects.get(pk=key);return self.post(f'/api/category/{key}/',{'action':action,'version':c.version,**kwargs})
@@ -24,18 +24,18 @@ class LedgerAPI(TestCase):
     def test_new_book_is_empty_and_persistent(self):
         self.assertEqual([c['name'] for c in self.categories],['抽纸','卷纸','洗衣液','柔顺剂']);self.assertFalse(Purchase.objects.exists());self.buy();self.client.logout();self.client.force_login(self.a);self.assertEqual(self.hist()['total'],1)
     def test_quotes_never_write(self):
-        self.buy();q=self.post(f'/api/quote/{self.k}/?unit=hundred',{'amount':'17.10','spec':{'packs':24,'sheets':75}});self.assertEqual((q.json()['price'],q.json()['cap']),('0.95','18.00'));self.assertEqual(self.hist()['total'],1);self.buy('17.10',24,75);h=self.hist();self.assertEqual((h['comparable'],next(r['price'] for r in h['rows'] if r['id']==h['low'])),(2,'0.95'))
+        self.buy();q=self.post(f'/api/quote/{self.k}/?unit=hundred',{'amount':'17.10','unit':'hundred','quantity':'18','spec':{'packs':24,'sheets':75}});self.assertEqual((q.json()['price'],q.json()['cap']),('0.95','18.00'));self.assertEqual(self.hist()['total'],1);self.buy('17.10',24,75);h=self.hist();self.assertEqual((h['comparable'],next(r['price'] for r in h['rows'] if r['id']==h['low'])),(2,'0.95'))
     def test_missing_specs_remain_in_editable_list(self):
         self.buy();h=self.hist('?unit=gram');self.assertEqual((h['total'],h['comparable'],h['low']),(1,0,None));self.assertIsNone(h['rows'][0]['price']);self.assertEqual(h['rows'][0]['amount'],'24.00')
     def test_scope_filters_and_dates(self):
         self.buy();self.buy('18',promo='无活动',channel='另店',product='旅行装',date='2025-12-01');self.assertEqual(self.hist('?from=2025-12-01&to=2025-12-31&product=旅行&channel=另店')['total'],1);self.assertEqual(self.hist('?promo=618')['total'],0);self.assertEqual(self.client.get(f'/api/history/{self.k}/?from=2025-12-01&to=2025-01-01').status_code,400)
     def test_equal_liquid_minimum_prefers_measured_source(self):
         k=self.categories[2]['id'];base=dict(date='2025-01-01',channel='店',amount='10.00')
-        for m in ('L','kg'):self.assertEqual(self.post(f'/api/buy/{k}/',dict(base,request_id=str(uuid.uuid4()),spec={'bottles':1,'per':1,'measure':m})).status_code,201)
+        for m in ('L','kg'):self.assertEqual(self.post(f'/api/buy/{k}/',dict(base,request_id=str(uuid.uuid4()),unit='liter' if m=='L' else 'kilo',quantity='1',spec={'bottles':1,'per':1,'measure':m})).status_code,201)
         for unit in ('kilo','liter'):
             h=self.client.get(f'/api/history/{k}/?unit='+unit).json();self.assertEqual((h['total'],h['estimates']), (2,1));self.assertTrue(all(r['lowest'] for r in h['rows']));self.assertFalse(next(r for r in h['rows'] if r['id']==h['low'])['estimated'])
     def test_repeat_submission_and_stale_edits(self):
-        b=dict(request_id=str(uuid.uuid4()),date='2025-01-02',channel='店',amount='10',spec={'packs':2,'sheets':50});url=f'/api/buy/{self.k}/';a=self.post(url,b);again=self.post(url,b);self.assertEqual((a.status_code,again.status_code,Purchase.objects.count()),(201,200,1));self.assertEqual(self.post(url,dict(b,amount='11')).status_code,409)
+        b=dict(request_id=str(uuid.uuid4()),date='2025-01-02',channel='店',amount='10',unit='hundred',quantity='1',spec={'packs':2,'sheets':50});url=f'/api/buy/{self.k}/';a=self.post(url,b);again=self.post(url,b);self.assertEqual((a.status_code,again.status_code,Purchase.objects.count()),(201,200,1));self.assertEqual(self.post(url,dict(b,amount='11')).status_code,409)
         pk=a.json()['id'];edit=dict(b,action='update',version=1,amount='9');self.assertEqual(self.post(url+f'{pk}/',edit).status_code,200);self.assertEqual(self.post(url+f'{pk}/',edit).status_code,409);self.assertEqual(self.post(url+f'{pk}/',{'action':'delete','version':2}).status_code,400);self.assertEqual(self.post(url+f'{pk}/',{'action':'delete','confirm':True,'version':2}).status_code,200)
     def test_two_stage_delete(self):
         self.buy();self.assertEqual(self.mut(self.k,'purge',confirm=True,count=1,typed_name='抽纸').status_code,409);self.assertEqual(self.mut(self.k,'rename',name='面巾纸').status_code,200);self.mut(self.k,'archive');self.assertEqual(self.hist()['total'],1)

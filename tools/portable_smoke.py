@@ -3,6 +3,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 import hashlib
+import json
 import os
 from pathlib import Path
 import secrets
@@ -86,20 +87,26 @@ def check_legacy_upgrade(app_python, exe, cwd, env, url):
     if result.returncode: raise RuntimeError('Could not prepare legacy fixture: '+decode(result.stderr)[-500:])
     with closing(sqlite3.connect(dbfile.as_uri()+'?mode=ro',uri=True)) as before:
         assert before.execute("select count(*) from django_migrations where app='book' and name='0002_installation'").fetchone()==(0,)
+        assert before.execute("select count(*) from django_migrations where app='book' and name='0003_purchase_units'").fetchone()==(0,)
         assert before.execute('select count(*) from book_purchase').fetchone()==(1,)
     with running(exe,cwd,env):
         with closing(sqlite3.connect(dbfile.as_uri()+'?mode=ro',uri=True)) as upgraded:
             assert upgraded.execute("select count(*) from django_migrations where app='book' and name='0002_installation'").fetchone()==(1,)
+            assert upgraded.execute("select count(*) from django_migrations where app='book' and name='0003_purchase_units'").fetchone()==(1,)
             assert upgraded.execute('select count(*) from book_installation where completed_at is not null').fetchone()==(1,)
             assert upgraded.execute('select count(*),sum(is_superuser) from auth_user').fetchone()==(2,1)
             assert upgraded.execute('select cents from book_purchase').fetchone()==(2400,)
+            unit,quantity,raw=upgraded.execute('select unit,quantity,legacy_quantities from book_purchase').fetchone()
+            assert (unit,quantity)==('hundred','24')
+            assert json.loads(raw)=={'packs':'24','sheets':'2400'}
         copies=list((data/'backups').glob('before-upgrade-*.sqlite3'));assert len(copies)==1
         with closing(sqlite3.connect(copies[0].as_uri()+'?mode=ro',uri=True)) as backup:
             assert backup.execute('pragma quick_check').fetchone()==('ok',)
             assert backup.execute('select cents from book_purchase').fetchone()==(2400,)
             assert backup.execute("select count(*) from django_migrations where app='book' and name='0002_installation'").fetchone()==(0,)
+            assert 'unit' not in {row[1] for row in backup.execute('pragma table_info(book_purchase)')}
         assert not (data/CODE).exists()
-    print('PASS genuine old schema upgrades with a pre-migration snapshot; users and purchase remain; setup stays closed',flush=True)
+    print('PASS old schema upgrades through 0003 with backup, original amount, unit quantity and legacy evidence; setup stays closed',flush=True)
 
 
 def run(exe, browser, app_python=None):
@@ -135,7 +142,7 @@ def run(exe, browser, app_python=None):
                     with stale_page.expect_response(lambda r:r.url==url+'/setup/' and r.request.method=='POST') as repeat:stale_page.get_by_role('button',name='创建管理员').click()
                     assert repeat.value.status==404;stale.close();print('PASS wrong/stale code rejected; only one first admin; duplicate launch refused',flush=True)
                     login(admin,a_phrase);page.get_by_role('link',name='账户管理').click();fields(page,member,m_phrase);page.get_by_role('button',name='创建子账户').click();expect(page.get_by_text('子账户已创建。')).to_be_visible();page.get_by_role('link',name='返回账本').click()
-                    page.get_by_role('navigation').get_by_role('button',name='记一笔／试算').click();page.locator('#amount').fill('24');page.locator('#packs').fill('24');page.locator('#sheets').fill('100');expect(page.locator('#q-price')).to_have_text('1.00');page.locator('#paid-mode').click();page.locator('#b-channel').fill('便携验收');page.locator('#go').click();expect(page.locator('#chart .point')).to_have_count(1);expect(page.locator('#min')).to_have_text('1.00')
+                    page.get_by_role('navigation').get_by_role('button',name='记一笔／试算').click();page.locator('#amount').fill('24');page.locator('#e-unit').select_option('hundred');page.locator('#e-quantity').fill('24');page.locator('#packs').fill('24');page.locator('#sheets').fill('100');expect(page.locator('#q-price')).to_have_text('1.00');page.locator('#paid-mode').click();page.locator('#b-channel').fill('便携验收');page.locator('#go').click();expect(page.locator('#chart .point')).to_have_count(1);expect(page.locator('#min')).to_have_text('1.00')
                     page.get_by_role('button',name='退出',exact=True).click();login(member,m_phrase);expect(page.get_by_role('link',name='账户管理')).to_have_count(0);expect(page.locator('#coverage')).to_contain_text('0 / 0');resp=page.goto(url+'/accounts/');assert resp.status==403
                     assert page.request.get(url+'/register/').status==404
                     print('PASS owner (6 characters) and child (4 characters) can sign in; child cannot manage accounts',flush=True)
