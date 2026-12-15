@@ -79,6 +79,7 @@ def purchase(page,amount,minimum,count):
     # On wide screens the entry form is already visible; mobile uses bottom navigation.
     if not page.locator('#amount').is_visible():
         page.get_by_role('navigation').get_by_role('button',name='记一笔／试算').click()
+    page.locator('#h-unit').select_option('hundred')
     page.locator('#e-unit').select_option('hundred')
     for field,value in (('amount',amount),('e-quantity','24'),('packs','24'),('sheets','100')):page.locator('#'+field).fill(value)
     expect(page.locator('#q-price')).to_have_text(minimum);page.locator('#paid-mode').click()
