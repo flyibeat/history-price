@@ -87,8 +87,11 @@ function scheduleQuote(){
  quoteTimer=setTimeout(async()=>{try{const q=await api(url,data);if(seq!==quoteSeq)return;$('q-price').textContent=q.price??'—';if(q.estimated)$('quote-label').textContent+='（估算）';$('verdict').textContent=q.verdict;$('verdict').className='verdict '+(q.verdict.includes('便宜')?'below':q.verdict.includes('贵')?'above':'');$('breakeven').textContent=q.cap===null?'':(q.approximate_comparison?'按此估算，整单上限为 ':'不高于最低价，整单最多 ')+q.cap+' 元。';quoteOK=true;$('go').disabled=state.busy;}catch(e){if(seq===quoteSeq)$('verdict').textContent=e.message;}finally{if(seq===quoteSeq)$('quote').setAttribute('aria-busy','false');}},160);
 }
 async function activate(id,{keep=false,pick=null}={}){const same=state.id===id;state.id=id;const c=cat();if(!(same&&keep)){
- state.unit=c?.default_unit||'';state.entryUnit=state.entryUnit||c?.default_unit||'';state.edit=null;state.mode='trial';state.key=uuid();resetFilters();$('amount').value='';$('b-date').value=today();$('b-channel').value='';$('b-promo').value='';$('b-name').value='';if(c)specFields();formMsg('');
- }selectors();if(editable())modeUI();await refreshHistory(pick);}
+ const defaultUnit=c?.default_unit||'';state.unit=defaultUnit;
+ if(!same||!state.entryUnit)state.entryUnit=defaultUnit;
+ if(!same)$('e-quantity').value='';
+ state.edit=null;state.mode='trial';state.key=uuid();resetFilters();$('amount').value='';$('b-date').value=today();$('b-channel').value='';$('b-promo').value='';$('b-name').value='';if(c)specFields();formMsg('');
+}selectors();if(editable())modeUI();await refreshHistory(pick);}
 async function sync(preferred=state.id,{keep=true,pick=null,allowArchive=false}={}){const seq=++stateSeq;const data=await api('/api/state/');if(seq!==stateSeq)return;Object.assign(meta,data);const c=meta.categories.find(x=>x.id===preferred&&(!x.archived||allowArchive));await activate(c?.id??active()[0]?.id??null,{keep,pick});if($('cat-manager').open)managerList();}
 async function changeCat(id){if(state.edit&&state.id!==id&&!confirm('放弃尚未保存的修改？')){selectors();return;}await activate(id);}
 async function changeUnit(v){if(!cat()?.units.includes(v))return;state.unit=v;selectors();await refreshHistory();}

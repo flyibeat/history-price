@@ -83,6 +83,7 @@ def purchase(page,amount,minimum,count):
     for field,value in (('amount',amount),('e-quantity','24'),('packs','24'),('sheets','100')):page.locator('#'+field).fill(value)
     expect(page.locator('#q-price')).to_have_text(minimum);page.locator('#paid-mode').click()
     page.locator('#b-channel').fill('临时入口验收');page.locator('#go').click()
+    page.locator('#h-unit').select_option('hundred')
     expect(page.locator('#min')).to_have_text(minimum);expect(page.locator('#coverage')).to_contain_text(f'{count} / {count}')
 
 
@@ -116,12 +117,12 @@ def run(exe,browser,openssl):
                 unlisted.request('GET','/login/');assert unlisted.getresponse().status==200
             print('PASS HTTP direct sign-in and purchase; a peer outside trusted_proxies can connect',flush=True)
             for number,(base,previous,amount,minimum) in enumerate(zip(fronts,['1.00','0.50'],['12','6'],['0.50','0.25']),2):
-                second=new_page();login(second,base,admin,password);expect(second.locator('#min')).to_have_text(previous)
+                second=new_page();login(second,base,admin,password);second.locator('#h-unit').select_option('hundred');expect(second.locator('#min')).to_have_text(previous)
                 purchase(second,amount,minimum,number);cookies={c['name']:c for c in ctx.cookies(base+'/')}
                 for key in ('__Host-pricebook-sessionid','__Host-pricebook-csrftoken'):
                     c=cookies[key];assert c['secure'] and c['httpOnly'] and c['path']=='/' and c['domain']==urlsplit(base).hostname
                 print(f'PASS HTTPS domain {number-1}: independent login, Secure cookies, shared ledger and purchase',flush=True)
-            p.reload();expect(p.locator('#coverage')).to_contain_text('3 / 3');expect(p.locator('#min')).to_have_text('0.25')
+            p.reload();p.locator('#h-unit').select_option('hundred');expect(p.locator('#coverage')).to_contain_text('3 / 3');expect(p.locator('#min')).to_have_text('0.25')
             with closing(sqlite3.connect((data/'ledger.sqlite3').as_uri()+'?mode=ro',uri=True)) as db:
                 assert db.execute('select count(*) from book_purchase').fetchone()==(3,)
             assert not errors and not trap.exists() and not (cwd/'data').exists()
@@ -130,7 +131,7 @@ def run(exe,browser,openssl):
         with running(copy,cwd,env):
             with closing(HTTPConnection('127.0.0.1',port,timeout=8)) as http:
                 http.request('GET','/login/');resp=http.getresponse();assert resp.status in (301,302) and resp.getheader('Location','').startswith('https://')
-            p=new_page();login(p,fronts[0],admin,password);expect(p.locator('#coverage')).to_contain_text('3 / 3')
+            p=new_page();login(p,fronts[0],admin,password);p.locator('#h-unit').select_option('hundred');expect(p.locator('#coverage')).to_contain_text('3 / 3')
             legacy={c['name']:c for c in ctx.cookies(fronts[0]+'/')};assert legacy['sessionid']['secure'];assert not errors
             print('PASS legacy public_origin still redirects HTTP, logs in over HTTPS, and retains all three purchases',flush=True)
 

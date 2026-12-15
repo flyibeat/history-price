@@ -24,6 +24,17 @@ class PriceRules(SimpleTestCase):
         self.assertTrue(p.calc(c,s,3300,'liter').estimated);self.assertTrue(p.calc(c,v,500,'kilo').estimated)
         self.assertEqual(p.calc(c,v,500,'liter').value,10);self.assertFalse(p.calc(c,v,500,'ml').estimated)
         self.assertFalse(p.calc(c,v,500,'bottle').estimated);self.assertIn('500 毫升',p.describe(c,v));self.assertEqual(p.cap_cents(3300,p.calc(c,v,500,'kilo'),p.calc(c,s,3300,'kilo')),550)
+    def test_legacy_calc_uses_order_measure_not_category_default(self):
+        for default_measure,order_measure,exact_unit,estimated_unit in (
+            ('L','g','kilo','liter'), ('kg','mL','liter','kilo'),
+        ):
+            with self.subTest(default_measure=default_measure, order_measure=order_measure):
+                c=cat('liquid',measure=default_measure)
+                spec=p.validate_spec(c,{'bottles':2,'per':500,'measure':order_measure})
+                exact=p.calc(c,spec,2400,exact_unit)
+                estimated=p.calc(c,spec,2400,estimated_unit)
+                self.assertEqual((exact.value,exact.estimated),(24,False))
+                self.assertEqual((estimated.value,estimated.estimated),(24,True))
     def test_cap_rounds_down_in_cents(self):
         c=cat('piece');a=p.calc(c,{'pieces':3},100,'piece');b=p.calc(c,{'pieces':2},80,'piece')
         self.assertEqual(p.cap_cents(100,b,a),66)

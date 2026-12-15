@@ -24,7 +24,7 @@ class LedgerAPI(TestCase):
     def test_new_book_is_empty_and_persistent(self):
         self.assertEqual([c['name'] for c in self.categories],['抽纸','卷纸','洗衣液','柔顺剂']);self.assertFalse(Purchase.objects.exists());self.buy();self.client.logout();self.client.force_login(self.a);self.assertEqual(self.hist()['total'],1)
     def test_quotes_never_write(self):
-        self.buy();q=self.post(f'/api/quote/{self.k}/?unit=hundred',{'amount':'17.10','unit':'hundred','quantity':'18','spec':{'packs':24,'sheets':75}});self.assertEqual((q.json()['price'],q.json()['cap']),('0.95','18.00'));self.assertEqual(self.hist()['total'],1);self.buy('17.10',24,75);h=self.hist();self.assertEqual((h['comparable'],next(r['price'] for r in h['rows'] if r['id']==h['low'])),(2,'0.95'))
+        self.buy();q=self.post(f'/api/quote/{self.k}/?unit=hundred',{'amount':'17.10','unit':'hundred','quantity':'18','spec':{'packs':24,'sheets':75}});self.assertEqual((q.json()['price'],q.json()['cap']),('0.95','18.00'));self.assertEqual(self.hist()['total'],1);self.buy('17.10',24,75);h=self.hist('?unit=hundred');self.assertEqual((h['comparable'],next(r['price'] for r in h['rows'] if r['id']==h['low'])),(2,'0.95'))
     def test_missing_specs_remain_in_editable_list(self):
         self.buy();h=self.hist('?unit=gram');self.assertEqual((h['total'],h['comparable'],h['low']),(1,0,None));self.assertIsNone(h['rows'][0]['price']);self.assertEqual(h['rows'][0]['amount'],'24.00')
     def test_scope_filters_and_dates(self):

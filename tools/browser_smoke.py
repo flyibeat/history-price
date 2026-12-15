@@ -91,7 +91,10 @@ def exercise(app_python,browser_path):
                 with server(app_python,env):
                     login(page);part('coverage','0 / 0')
                     assert loc('h-cat').locator('option').all_text_contents()==['抽纸','卷纸','洗衣液','柔顺剂']
+                    expect(loc('h-unit')).to_have_value('sheet');text('min-unit','元/抽')
+                    loc('h-unit').select_option('hundred')
                     tab('记一笔／试算');expect(loc('e-unit').locator('option')).to_have_count(11)
+                    expect(loc('e-unit')).to_have_value('sheet')
                     loc('amount').fill('24');loc('e-unit').select_option('hundred');loc('e-quantity').fill('24')
                     loc('packs').fill('24');loc('sheets').fill('100');text('q-price','1.00')
                     check_date_layout();paid('纸品示例');text('min','1.00');expect(page.locator('#chart .point')).to_have_count(1)
@@ -122,8 +125,10 @@ def exercise(app_python,browser_path):
                     page.get_by_role('button',name='删除此笔',exact=True).click()
                     page.get_by_role('button',name='确认删除此笔').click();expect(page.locator('#chart .point')).to_have_count(1)
                     print('PASS arbitrary unit records, incompatible history, chart, quote isolation and edit/delete',flush=True)
-                    loc('h-cat').select_option(label='洗衣液');text('min-unit','元/千克')
+                    tab('记一笔／试算');loc('e-unit').select_option('hundred');loc('e-quantity').fill('24')
+                    tab('品类历史');loc('h-cat').select_option(label='洗衣液');text('min-unit','元/千克')
                     tab('记一笔／试算')
+                    expect(loc('e-unit')).to_have_value('kilo');expect(loc('e-quantity')).to_have_value('')
                     expect(page.locator('label:has(#e-quantity)')).to_contain_text('本次总量（例如总重量、总抽数）')
                     expect(loc('e-quantity')).to_have_attribute('placeholder','填写该单位的总量')
                     if loc('measure').input_value()!='kg':loc('measure').select_option('kg')
@@ -136,10 +141,13 @@ def exercise(app_python,browser_path):
                     for packaging,pricing in [('L','liter'),('mL','ml'),('g','gram'),('kg','kilo')]:
                         loc('measure').select_option(packaging);expect(loc('e-unit')).to_have_value(pricing)
                     loc('e-unit').select_option('liter');expect(loc('measure')).to_have_value('kg')
+                    loc('e-quantity').fill('3')
                     loc('e-cat').select_option(label='抽纸');expect(loc('measure')).to_have_count(0)
+                    expect(loc('e-unit')).to_have_value('sheet');expect(loc('e-quantity')).to_have_value('')
+                    loc('e-cat').select_option(label='柔顺剂');expect(loc('e-unit')).to_have_value('liter')
                     loc('e-cat').select_option(label='洗衣液')
-                    expect(loc('e-unit')).to_have_value('liter')
-                    print('PASS packaging unit sync, manual pricing override, quantity clearing and category restore',flush=True)
+                    expect(loc('e-unit')).to_have_value('kilo')
+                    print('PASS packaging unit sync, manual pricing override, quantity clearing and category defaults',flush=True)
                     tab('记一笔／试算');loc('amount').fill('33');loc('e-unit').select_option('kilo');loc('e-quantity').fill('3')
                     loc('bottles').fill('2');loc('per-bottle').fill('1.5');loc('measure').select_option('kg')
                     text('q-price','11.00');paid('标重店');text('min','11.00')
@@ -164,7 +172,7 @@ def exercise(app_python,browser_path):
                         assert db.execute('select count(*) from book_purchase where unit=?',('liter',)).fetchone()[0]==1
                     print('PASS mixed-unit estimate, same-scope filters, CSV and complete backup/restore',flush=True)
                 with server(app_python,env):
-                    page.reload();part('coverage','1 / 4');text('min','1.00')
+                    page.reload();part('coverage','1 / 4');loc('h-unit').select_option('hundred');text('min','1.00')
                     loc('h-cat').select_option(label='洗衣液');expect(page.locator('#chart .point')).to_have_count(2);text('min','10.00')
                     tablet=browser.new_context(viewport={'width':768,'height':900});second=tablet.new_page();login(second)
                     second.locator('#h-cat').select_option(label='洗衣液');expect(second.locator('#min')).to_have_text('10.00')
@@ -177,7 +185,8 @@ def exercise(app_python,browser_path):
                     page.get_by_role('button',name='编辑此笔').click()
                     expect(loc('measure')).to_have_value('kg');expect(loc('e-unit')).to_have_value('liter')
                     expect(loc('e-quantity')).to_have_value('1')
-                    loc('cancel-edit').click();tab('品类历史')
+                    loc('cancel-edit').click();expect(loc('editing')).to_be_hidden()
+                    expect(loc('e-unit')).to_have_value('liter');tab('品类历史')
                     part('selected-record','临时编辑单')
                     page.get_by_role('button',name='删除此笔',exact=True).click()
                     page.get_by_role('button',name='确认删除此笔').click()
@@ -200,7 +209,7 @@ def exercise(app_python,browser_path):
                     loc('purge-name').fill('洗衣');expect(page.get_by_role('button',name='确认彻底删除：洗衣液')).to_be_disabled()
                     loc('purge-name').fill('洗衣液');page.get_by_role('button',name='确认彻底删除：洗衣液').click()
                     part('mgr-status','已彻底删除');loc('mgr-close').click();loc('h-cat').select_option(label='抽纸')
-                    text('min','1.00');expect(page.locator('#chart .point')).to_have_count(1)
+                    loc('h-unit').select_option('hundred');text('min','1.00');expect(page.locator('#chart .point')).to_have_count(1)
                     for width in (375,768,1280):
                         page.set_viewport_size({'width':width,'height':850})
                         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'),width

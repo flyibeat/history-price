@@ -62,9 +62,9 @@ def units_for(cat=None):
 
 
 def default_unit(cat):
-    # Keep historical first-screen choices as a convenience, never as a restriction.
+    # The initial choice follows the packaging style; it never restricts the units available.
     if cat.template=='piece':return 'piece'
-    if cat.template=='paper':return 'hundred'
+    if cat.template=='paper':return 'sheet'
     if cat.template=='weight':return 'kilo'
     if cat.template=='liquid':return 'liter' if cat.measure in ('L','mL') else 'kilo'
     return 'piece'
@@ -178,7 +178,11 @@ def rate_for(source_unit, source_quantity, paid_cents, target_unit, legacy=None)
 def calc(cat,s,paid_cents,unit):
     # Old packaging-based helper is retained for historical regression tests.
     amounts=legacy_amounts(cat,s)
-    source='liter' if cat.template=='liquid' and s['measure'] in ('L','mL') else default_unit(cat)
+    # Use the order's measured dimension, not the UI default.
+    if cat.template=='liquid':
+        source='ml' if s['measure'] in ('L','mL') else 'gram'
+    else:
+        source={'piece':'piece','paper':'sheet','weight':'gram'}[cat.template]
     key,scale=UNITS[source][:2]
     return rate_for(source,Fraction(Decimal(amounts[key]))/scale,paid_cents,unit,amounts)
 

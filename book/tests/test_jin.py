@@ -19,8 +19,12 @@ class UnitRules(SimpleTestCase):
         for kind in ('piece', 'paper', 'weight', 'liquid'):
             with self.subTest(kind=kind):
                 self.assertEqual(pr.units_for(category(kind)), list(pr.UNITS))
-        self.assertEqual(pr.default_unit(category('paper')), 'hundred')
+        self.assertEqual(pr.default_unit(category('piece')), 'piece')
+        self.assertEqual(pr.default_unit(category('paper')), 'sheet')
         self.assertEqual(pr.default_unit(category('weight')), 'kilo')
+        self.assertEqual(pr.default_unit(category('liquid', measure='kg')), 'kilo')
+        self.assertEqual(pr.default_unit(category('liquid', measure='g')), 'kilo')
+        self.assertEqual(pr.default_unit(category('liquid', measure='L')), 'liter')
         self.assertEqual(pr.default_unit(category('liquid', measure='mL')), 'liter')
 
     def test_mass_volume_estimate_independent_of_category(self):
@@ -95,7 +99,18 @@ class UnitLedgerAPI(TestCase):
             with self.subTest(name=cat['name']):
                 self.assertEqual(cat['units'],list(pr.UNITS))
         self.assertEqual([c['default_unit'] for c in state['categories'][:4]],
-                         ['hundred','kilo','kilo','liter'])
+                         ['sheet','kilo','kilo','liter'])
+
+    def test_category_default_unit_matches_packaging_and_stays_selectable(self):
+        paper=self.categories[0]['id']
+        self.buy(paper,'24.00','hundred','24')
+        response=self.client.get(f'/api/history/{paper}/')
+        self.assertEqual(response.status_code,200,response.content)
+        h=response.json()
+        self.assertEqual((h['unit'],h['rows'][0]['price']),('sheet','0.0100'))
+        self.assertEqual(self.history(paper,unit='hundred')['rows'][0]['price'],'1.00')
+        self.assertEqual(self.history(paper,unit='jin')['rows'][0]['price'],None)
+        self.assertEqual(self.history(paper,unit='pack')['rows'][0]['price'],None)
 
     def test_jin_history_chart_quote_cap_and_filtered_scope(self):
         key=self.categories[1]['id']
