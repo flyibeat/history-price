@@ -2,6 +2,7 @@ name: Windows portable release
 
 on:
   push:
+    branches: [main]
     tags: ['v[0-9]+.[0-9]+.[0-9]+']
 
 permissions: {}
@@ -10,9 +11,33 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  notes:
+    name: Check short release notes
+    if: ${{ !github.event.deleted }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      highlights: ${{ steps.summary.outputs.highlights }}
+      tag_oid: ${{ steps.summary.outputs.tag_oid }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          # Retain annotated tag objects, not just the checked-out commit.
+          fetch-depth: 0
+      - name: Test note validation with disposable Git repositories
+        run: python3 -B tools/test_release_notes.py
+      - name: Read only the short highlights for this version
+        id: summary
+        if: ${{ github.ref_type == 'tag' }}
+        run: python3 -I -B tools/release_notes.py ci
+
   build:
     name: Test and build Windows x64
-    if: ${{ !github.event.deleted }}
+    needs: notes
+    if: ${{ github.ref_type == 'tag' && !github.event.deleted }}
     runs-on: windows-2025
     timeout-minutes: 30
     permissions:
@@ -84,7 +109,8 @@ jobs:
 
   release:
     name: Publish verified EXE
-    needs: build
+    needs: [notes, build]
+    if: ${{ github.ref_type == 'tag' && !github.event.deleted }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -97,13 +123,20 @@ jobs:
       - name: Verify the handoff and publish to the existing tag
         shell: bash
         env:
+          HIGHLIGHTS: ${{ needs.notes.outputs.highlights }}
+          EXPECTED_TAG_OID: ${{ needs.notes.outputs.tag_oid }}
           EXPECTED_SHA256: ${{ needs.build.outputs.exe_sha256 }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          : "${HIGHLIGHTS:?Missing release highlights}"
+          : "${EXPECTED_TAG_OID:?Missing annotated tag ID}"
+          actual_tag=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" --jq '.object.sha')
+          [[ "$actual_tag" == "$EXPECTED_TAG_OID" ]] || { echo "Version tag changed; refusing to publish" >&2; exit 1; }
           printf '%s  %s\n' "$EXPECTED_SHA256" 'release/PriceBook.exe' | sha256sum --check --strict -
           notes="$RUNNER_TEMP/release-notes.md"
           {
+            printf '## 本次更新\n\n%s\n\n## 安装与升级\n\n' "$HIGHLIGHTS"
             printf '%s\n\n' 'Windows x64 免安装版：下载下方的 **PriceBook.exe**（不是 Source code），放进可写文件夹，双击运行。'
             printf '%s\n\n' '首次打开控制台显示的网址，按提示创建管理员。升级前先关闭旧程序并备份，替换 EXE，保留同目录的 data 文件夹。'
             printf '首次生成的 data/config.toml 含逐行注释的可信代理示例，默认不启用。旧配置不自动覆盖：[本版配置说明](%s/%s/blob/%s/README.md)。\n\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_SHA"

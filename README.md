@@ -115,6 +115,23 @@ $env:PRICEBOOK_DATA_DIR = (Resolve-Path restore-check).Path
 
 ## 开发验证
 
+### 发布者：只写本版简述
+
+发行页开头的“本次更新”只取当前附注标签中的 **1～3 条**简述，每条最多 60 字。写用户能感受到的变化，不提交完整更新日志、内部记录或敏感信息，也不从提交历史自动拼接。标签本身是公开的。
+
+确认版本号与已验收的主分支提交一致后，在仓库根目录执行（以下为格式示例，替换为实际版本和简述）：
+
+~~~powershell
+python -B tools/release_notes.py tag vX.Y.Z "修复切换单位后数量未清空的问题。" "支持退出其他设备。"
+python -B tools/release_notes.py check vX.Y.Z
+~~~
+
+第一条命令只建本地附注标签并预览，第二条只复核。核对目标仓库、远端主分支和标签落点，确认版本未被使用并获准后再单独推送该标签。不要覆盖已有标签。
+
+主分支推送只运行说明校验测试，不构建或发布。三段数字版本标签还会检查版本、对应提交和简述，再进入 Windows 成品验收。发布前复核标签对象与安装包哈希；缺少简述或标签变动则不发布。可用 `python -B tools/test_release_notes.py` 在临时仓库离线自测。
+
+### 业务与迁移回归
+
 ~~~powershell
 .\.venv\Scripts\python.exe manage.py test book --noinput
 python tools/unit_migration_smoke.py .venv/Scripts/python.exe
