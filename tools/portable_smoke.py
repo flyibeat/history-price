@@ -88,11 +88,14 @@ def check_legacy_upgrade(app_python, exe, cwd, env, url):
     with closing(sqlite3.connect(dbfile.as_uri()+'?mode=ro',uri=True)) as before:
         assert before.execute("select count(*) from django_migrations where app='book' and name='0002_installation'").fetchone()==(0,)
         assert before.execute("select count(*) from django_migrations where app='book' and name='0003_purchase_units'").fetchone()==(0,)
+        assert before.execute("select count(*) from django_migrations where app='book' and name='0004_purchase_trash'").fetchone()==(0,)
         assert before.execute('select count(*) from book_purchase').fetchone()==(1,)
     with running(exe,cwd,env):
         with closing(sqlite3.connect(dbfile.as_uri()+'?mode=ro',uri=True)) as upgraded:
             assert upgraded.execute("select count(*) from django_migrations where app='book' and name='0002_installation'").fetchone()==(1,)
             assert upgraded.execute("select count(*) from django_migrations where app='book' and name='0003_purchase_units'").fetchone()==(1,)
+            assert upgraded.execute("select count(*) from django_migrations where app='book' and name='0004_purchase_trash'").fetchone()==(1,)
+            assert upgraded.execute('select deleted_at from book_purchase').fetchall()==[(None,)]
             assert upgraded.execute('select count(*) from book_installation where completed_at is not null').fetchone()==(1,)
             assert upgraded.execute('select count(*),sum(is_superuser) from auth_user').fetchone()==(2,1)
             assert upgraded.execute('select cents from book_purchase').fetchone()==(2400,)
@@ -151,6 +154,14 @@ def run(exe, browser, app_python=None):
                     assert hashlib.sha256((data/'secret.key').read_bytes()).hexdigest()==key_hash and not (data/CODE).exists()
                     ctx.close();ctx=br.new_context(viewport={'width':1280,'height':850});page=ctx.new_page();page.on('pageerror',lambda e:errors.append(str(e)));page.set_default_timeout(7500)
                     login(admin,a_phrase);page.locator('#h-unit').select_option('hundred');expect(page.locator('#coverage')).to_contain_text('1 / 1');expect(page.locator('#min')).to_have_text('1.00');expect(page.locator('#chart .point')).to_have_count(1)
+                    page.get_by_role("button",name="删除此笔",exact=True).click()
+                    page.get_by_role("button",name="确认移入回收站").click()
+                    expect(page.locator("#coverage")).to_contain_text("0 / 0")
+                    page.locator("#open-trash").click()
+                    expect(page.locator("#trash-list")).to_contain_text("便携验收")
+                    page.get_by_role("button",name="恢复原单",exact=True).click()
+                    expect(page.locator("#min")).to_have_text("1.00")
+                    expect(page.locator("#coverage")).to_contain_text("1 / 1")
                     with closing(sqlite3.connect((data/'ledger.sqlite3').as_uri()+'?mode=ro',uri=True)) as db:
                         assert db.execute('select count(*),sum(is_superuser) from auth_user').fetchone()==(2,1)
                         assert db.execute('select count(*) from book_purchase').fetchone()==(1,)

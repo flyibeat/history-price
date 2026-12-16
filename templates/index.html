@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="color-scheme" content="light dark"><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Crect width=%2732%27 height=%2732%27 rx=%276%27 fill=%27%23254e96%27/%3E%3Cpath d=%27M9 7h14v19l-3-2-4 2-4-2-3 2zM12 12h8m-8 4h7%27 fill=%27none%27 stroke=%27white%27 stroke-width=%271.6%27/%3E%3C/svg%3E"><title>买价簿 · 日用品历史比价</title>
 <link rel="stylesheet" href="/assets/site.css"><script defer src="/assets/app.js"></script></head>
-<body data-view="history"><header class="topbar"><div class="bar"><div class="brand"><div class="logo" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3h14v18l-2.3-1.6-2.4 1.6-2.3-1.6-2.3 1.6-2.4-1.6L5 21z"/><path d="M8.5 8h7M8.5 12h4.5M8.5 15.5H12"/></svg></div><div><h1>买价簿</h1><small>个人日用品比价</small></div></div><div class="bar-tools"><a class="quiet-btn export-link" href="/account/">我的账户</a>{% if request.user.is_superuser %}<a class="quiet-btn export-link" href="/accounts/">账户管理</a>{% endif %}<button type="button" class="quiet-btn manage-launch" id="manage-cats" aria-haspopup="dialog" aria-controls="cat-manager">管理品类</button><a class="quiet-btn export-link" href="/export.csv" title="导出全部实购，包括已移除品类">导出</a><form method="post" action="/logout/">{% csrf_token %}<button class="quiet-btn" type="submit">退出</button></form></div></div></header>
+<body data-view="history"><header class="topbar"><div class="bar"><div class="brand"><div class="logo" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3h14v18l-2.3-1.6-2.4 1.6-2.3-1.6-2.3 1.6-2.4-1.6L5 21z"/><path d="M8.5 8h7M8.5 12h4.5M8.5 15.5H12"/></svg></div><div><h1>买价簿</h1><small>个人日用品比价</small></div></div><div class="bar-tools"><a class="quiet-btn export-link" href="/account/">我的账户</a>{% if request.user.is_superuser %}<a class="quiet-btn export-link" href="/accounts/">账户管理</a>{% endif %}<button type="button" class="quiet-btn manage-launch" id="manage-cats" aria-haspopup="dialog" aria-controls="cat-manager">管理品类</button><button type="button" id="open-trash" class="quiet-btn" aria-haspopup="dialog" aria-controls="trash">回收站</button><a class="quiet-btn export-link" href="/export.csv" title="导出未删除的实购，含已移除品类，不含回收站">导出</a><form method="post" action="/logout/">{% csrf_token %}<button class="quiet-btn" type="submit">退出</button></form></div></div></header>
 {% if request.session.login_failures %}<div class="global-status" role="status">本次登录前有 {{ request.session.login_failures }} 次登录失败。若非本人操作，请到「我的账户」修改密码并退出其他设备。</div>{% endif %}
 <div id="app-status" class="global-status" role="status" hidden></div><button type="button" class="quiet-btn" id="retry-history" hidden>重新加载历史</button><main class="workbench"><section id="history" class="screen" aria-labelledby="hist-title"><div class="inside"><header class="section-head"><div><h2 id="hist-title" tabindex="-1">品类历史</h2><p class="sub">我买过的，最低多少钱？</p></div><span class="label-tab">实购账本</span></header>
 <div id="h-empty" class="empty-box" hidden><strong>暂无可用品类</strong><p>可以新增品类，或从“已移除”中恢复。</p><button type="button" class="quiet-btn" data-open-manager>管理品类</button></div><div id="h-panel"><p id="archive-note" class="archive-note" hidden></p><div class="fields"><label class="field">品类<select id="h-cat"></select></label><label class="field">比较单位<select id="h-unit"></select></label></div>
@@ -22,5 +22,21 @@
 <dialog id="cat-manager" class="mgr" aria-labelledby="mgr-title"><header class="mgr-head"><div><h2 id="mgr-title">品类管理</h2><p class="sub">先移除，可恢复；只有已移除的品类才能彻底删除。</p></div><button type="button" id="mgr-close" class="quiet-btn">关闭</button></header>
 <div class="mgr-body"><form id="cat-add" class="mgr-add" novalidate><h3>新增品类</h3><div class="fields"><label class="field">品类名称<input id="cat-name" placeholder="例如：厨房湿巾" type="text" maxlength="32" autocomplete="off"></label><label class="field">包装信息样式<select id="cat-template"></select></label></div><p id="tpl-hint" class="hint"></p><button type="submit" class="quiet-btn add-btn">添加品类</button></form>
 <div class="mgr-switch" aria-label="品类状态"><button type="button" id="list-active" aria-pressed="true">可用</button><button type="button" id="list-archived" aria-pressed="false">已移除</button></div><p id="mgr-status" class="mgr-status" role="status" aria-live="polite"></p><ul id="cat-list" class="cat-list" aria-label="品类列表"></ul></div><footer class="notefoot">移除保留历史；彻底删除不可撤销。修改会保存在你的账本中。</footer></dialog>
+<dialog class="mgr" id="trash" aria-labelledby="trash-title" aria-describedby="trash-hint">
+  <header class="mgr-head">
+    <div><h2 id="trash-title">订单回收站</h2><p class="sub" id="trash-hint">一直保留，直到你手动彻底删除。这里的订单不参与比价或导出。</p></div>
+    <button class="quiet-btn" type="button" id="trash-close">关闭</button>
+  </header>
+  <div class="mgr-body" id="trash-body">
+    <p id="trash-status" class="mgr-status" role="status"></p>
+    <button class="quiet-btn" type="button" id="trash-reload" hidden>重新加载</button>
+    <ul class="cat-list" id="trash-list" aria-label="已删除的订单"></ul>
+  </div>
+  <footer class="trash-nav" id="trash-nav" hidden>
+    <button id="trash-prev" class="quiet-btn" type="button">上一页</button>
+    <span id="trash-page"></span>
+    <button id="trash-next" class="quiet-btn" type="button">下一页</button>
+  </footer>
+</dialog>
 <noscript>请在启用 JavaScript 的浏览器中打开账本。</noscript>
 </body></html>

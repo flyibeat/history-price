@@ -11,6 +11,7 @@ from django.http import FileResponse, Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, render
 from django.views.decorators.csrf import ensure_csrf_cookie
 from django.views.decorators.http import require_GET
+from django.utils import timezone
 from pricebook.paths import BASE
 from .models import Category, Purchase
 from . import accounts, pricing as pr, service
@@ -140,10 +141,16 @@ def change_category(request,key):
             c.archived=False
         elif action=='purge':
             if not c.archived:raise Conflict('只能彻底删除已移除品类。')
-            n=c.purchases.count()
-            if b.get('confirm') is not True or type(b.get('count')) is not int or b['count']!=n:raise Conflict('笔数或确认状态有变，请重新核对。')
-            if n and b.get('typed_name')!=c.name:raise pr.Invalid('必须输入完整且完全相同的品类名。')
-            c.delete();return JsonResponse({'purged':True,'purchases':n})
+            live = c.purchases.live().count()
+            trashed = c.purchases.trashed().count()
+            confirmed_trash = b.get("trash_count", 0)
+            if (b.get("confirm") is not True or type(b.get("count")) is not int or b["count"] != live
+                    or type(confirmed_trash) is not int or confirmed_trash != trashed):
+                raise Conflict("实购或回收站笔数有变，请重新核对。")
+            if live + trashed and b.get("typed_name") != c.name:
+                raise pr.Invalid("必须输入完整且完全相同的品类名。")
+            c.delete()
+            return JsonResponse({"purged":True, "purchases":live, "trash_count":trashed})
         else:raise pr.Invalid('未知的品类操作。')
         c.version+=1
         try:
@@ -164,7 +171,7 @@ def quote(request,key):
     if "edit_id" in data:
         pk=data["edit_id"]
         if type(pk) is not int or not 0<pk<2**63:raise pr.Invalid("请选择要修改的实购。")
-        original=get_object_or_404(c.purchases,pk=pk)
+        original=get_object_or_404(c.purchases.live(),pk=pk)
         version(original,data)
     return JsonResponse(service.quote(c,request.GET,data,original))
 
@@ -183,6 +190,8 @@ def new_purchase(request,key):
         c=category_for(request,key,True);editable(c);fields=service.purchase_fields(c,b)
         old=c.purchases.filter(entry_key=request_id).first()
         if old:
+            if old.deleted_at is not None:
+                raise Conflict("此笔实购已移入回收站，如需恢复请在回收站操作。")
             if any(getattr(old,k)!=v for k,v in fields.items()):raise Conflict('同一提交标识已被使用，请核对实购历史。')
             return JsonResponse({'id':old.pk,'version':old.version,'replayed':True})
         item=Purchase.objects.create(category=c,entry_key=request_id,**fields)
@@ -195,16 +204,48 @@ def change_purchase(request,key,pk):
     b=body(request)
     with transaction.atomic():
         c=category_for(request,key,True);editable(c)
-        item=get_object_or_404(c.purchases.select_for_update(),pk=pk);version(item,b)
+        item=get_object_or_404(c.purchases.live().select_for_update(),pk=pk);version(item,b)
         if b.get('action')=='delete':
-            if b.get('confirm') is not True:raise pr.Invalid('请确认删除此笔实购。')
-            item.delete();purchases_changed(c)
-            return JsonResponse({"deleted":True})
+            if b.get("confirm") is not True:raise pr.Invalid("请确认移入回收站。")
+            item.deleted_at = timezone.now()
+            item.version += 1
+            item.save(update_fields=["deleted_at", "version"])
+            purchases_changed(c)
+            return JsonResponse({"deleted": True, "trashed": True, "version": item.version})
         if b.get('action')!='update':raise pr.Invalid('未知的实购操作。')
         for k,v in service.purchase_fields(c,b,item).items():setattr(item,k,v)
         item.version+=1;item.save()
         purchases_changed(c)
     return JsonResponse({'id':item.pk,'version':item.version})
+
+
+@api("GET")
+def trash(request):
+    return JsonResponse(service.trash(request.user, request.GET))
+
+
+@api("POST")
+def change_trashed_purchase(request, key, pk):
+    data = body(request)
+    with transaction.atomic():
+        category = category_for(request, key, True)
+        editable(category)
+        item = get_object_or_404(category.purchases.trashed().select_for_update(), pk=pk)
+        version(item, data)
+        if data.get("action") == "restore":
+            item.deleted_at = None
+            item.version += 1
+            item.save(update_fields=["deleted_at", "version"])
+            result = {"id": item.pk, "version": item.version, "restored": True}
+        elif data.get("action") == "purge":
+            if data.get("confirm") is not True:
+                raise pr.Invalid("请再次确认彻底删除这笔实购。")
+            item.delete()
+            result = {"purged": True}
+        else:
+            raise pr.Invalid("未知的回收站操作。")
+        purchases_changed(category)
+    return JsonResponse(result)
 
 
 def safe_cell(value):
@@ -219,7 +260,7 @@ def export_csv(request):
     response['Content-Disposition']='attachment; filename="price-notebook.csv"'
     response.write('\ufeff');writer=csv.writer(response)
     writer.writerow(['品类','品类状态','商品','购买日期','渠道','活动','实付总额（元）','包装原规格','本次计价单位','本次数量','本次单价'])
-    for r in Purchase.objects.select_related('category').filter(category__book__owner=request.user).order_by('date','pk').iterator():
+    for r in Purchase.objects.live().select_related('category').filter(category__book__owner=request.user).order_by('date','pk').iterator():
         c=r.category;u=r.unit;rate=pr.rate_for(u,r.quantity,r.cents,u)
         writer.writerow([safe_cell(v) for v in [c.name,'已移除' if c.archived else '可用',r.product,r.date.isoformat(),r.channel,r.promo,pr.money(r.cents),pr.describe(c,r.spec),pr.UNITS[u][2],r.quantity,pr.fixed(rate.value,pr.UNITS[u][3])]])
     return response

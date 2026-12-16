@@ -87,6 +87,57 @@ def exercise(app_python,browser_path):
                     assert not same or (pos['rightA']+2<=pos['leftB'] and pos['widthA']>=220), (width,pos)
                 page.set_viewport_size({'width':375,'height':812})
                 print('PASS date/channel fields do not crowd or overlap on mobile and desktop',flush=True)
+            def trash_only_category():
+                page.set_viewport_size({"width":320,"height":760})
+                loc("h-cat").select_option(label="卷纸");part("coverage","0 / 0")
+                tab("记一笔／试算");loc("amount").fill("8");loc("e-quantity").fill("1");paid("回收测试")
+                part("selected-record","回收测试")
+                page.get_by_role("button",name="删除此笔",exact=True).click()
+                page.get_by_role("button",name="确认移入回收站").click();part("coverage","0 / 0")
+                loc("manage-cats").click()
+                page.get_by_role("button",name="移除：卷纸",exact=True).click()
+                page.get_by_role("button",name="确认移除：卷纸",exact=True).click();part("mgr-status","已移除")
+                loc("mgr-close").click();loc("open-trash").click();part("trash-list","原品类已移除")
+                expect(loc("trash-list").get_by_role("button",name="恢复原单")).to_have_count(0)
+                assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+                page.get_by_role("button",name="去管理品类").click()
+                page.get_by_role("button",name="彻底删除：卷纸",exact=True).click()
+                expect(page.locator(".purge-box")).to_contain_text("0 笔实购，回收站 1 笔，共 1 笔")
+                expect(loc("purge-name")).to_be_visible()
+                expect(page.get_by_role("button",name="确认彻底删除：卷纸")).to_be_disabled()
+                loc("mgr-close").click();loc("manage-cats").click();loc("list-archived").click()
+                page.get_by_role("button",name="恢复：卷纸",exact=True).click();part("mgr-status","已恢复")
+                loc("mgr-close").click();loc("open-trash").click();part("trash-list","回收测试")
+                page.route("**/api/state/",lambda r:r.fulfill(status=503,json={"error":"模拟读取失败"}),times=1)
+                page.get_by_role("button",name="恢复原单").click();part("app-status","已恢复至")
+                expect(loc("retry-history")).to_be_visible();loc("retry-history").click()
+                text("open-trash","回收站");loc("open-trash").click();part("trash-status","回收站为空")
+                loc("trash-close").click();loc("h-cat").select_option(label="卷纸");part("coverage","1 / 1")
+                part("selected-record","回收测试");text("min","8.00")
+                print("PASS trash-only category protection, unarchive, recovery after read failure, empty bin at 320px",flush=True)
+            def trash_flow():
+                def bin_order():
+                    return loc("trash-list").locator("li").filter(has_text="临时编辑单")
+                loc("open-trash").click();part("trash-status","共 2 笔")
+                expect(bin_order()).to_contain_text("1 升");expect(bin_order()).to_contain_text("1 千克")
+                expect(bin_order()).to_contain_text("6.00");part("trash-list","纸品示例")
+                assert loc("trash").evaluate("d=>d.scrollWidth<=d.clientWidth")
+                bin_order().get_by_role("button",name="恢复原单").click()
+                expect(loc("trash")).to_be_hidden();part("selected-record","临时编辑单")
+                part("coverage","3 / 3");text("min","6.00")
+                page.get_by_role("button",name="删除此笔",exact=True).click()
+                page.get_by_role("button",name="确认移入回收站").click();part("coverage","2 / 2")
+                loc("open-trash").click();part("trash-status","共 2 笔")
+                paper=loc("trash-list").locator("li").filter(has_text="纸品示例")
+                paper.get_by_role("button",name="彻底删除",exact=True).click()
+                expect(paper).to_contain_text("无法从回收站恢复");paper.get_by_role("button",name="取消").click()
+                expect(paper).to_be_visible();paper.get_by_role("button",name="彻底删除",exact=True).click()
+                with page.expect_response(lambda r:"/api/trash/" in r.url and r.request.method=="POST") as purge:
+                    paper.get_by_role("button",name="确认彻底删除").click()
+                assert purge.value.status==200
+                expect(loc("trash")).to_be_hidden();part("open-trash","1");loc("open-trash").click()
+                part("trash-status","共 1 笔");expect(paper).to_have_count(0);loc("trash-close").click()
+                print("PASS mobile recycle bin, original order recovery, cancel and explicit permanent deletion",flush=True)
             def paged_history_and_security():
                 # All fixtures below live only in the disposable instance created in scratch().
                 command(app_python,env,"manage.py","shell","-c",
@@ -208,7 +259,7 @@ def exercise(app_python,browser_path):
                     loc('amount').fill('19.80');text('q-price','1.10');loc('amount').press('Tab')
                     expect(loc('go')).to_be_enabled();loc('go').click();text('min','1.00')
                     page.get_by_role('button',name='删除此笔',exact=True).click()
-                    page.get_by_role('button',name='确认删除此笔').click();expect(page.locator('#chart .point')).to_have_count(1)
+                    page.get_by_role('button',name='确认移入回收站').click();expect(page.locator('#chart .point')).to_have_count(1)
                     print('PASS arbitrary unit records, incompatible history, chart, quote isolation and edit/delete',flush=True)
                     tab('记一笔／试算');loc('e-unit').select_option('hundred');loc('e-quantity').fill('24')
                     tab('品类历史');loc('h-cat').select_option(label='洗衣液');text('min-unit','元/千克')
@@ -253,7 +304,8 @@ def exercise(app_python,browser_path):
                     command(app_python,env,'manage.py','backup_book',backup)
                     command(app_python,env,'manage.py','restore_book',backup,restored)
                     with closing(sqlite3.connect(restored)) as db:
-                        assert db.execute('select count(*) from book_purchase').fetchone()[0]==6
+                        assert db.execute('select count(*) from book_purchase where deleted_at IS NULL').fetchone()[0]==6
+                        assert db.execute('select cents from book_purchase where deleted_at IS NOT NULL').fetchall()==[(1980,)]
                         assert db.execute('select count(*) from book_purchase where unit=?',('liter',)).fetchone()[0]==1
                     print('PASS mixed-unit estimate, same-scope filters, CSV and complete backup/restore',flush=True)
                 with server(app_python,env):
@@ -274,9 +326,10 @@ def exercise(app_python,browser_path):
                     expect(loc('e-unit')).to_have_value('liter');tab('品类历史')
                     part('selected-record','临时编辑单')
                     page.get_by_role('button',name='删除此笔',exact=True).click()
-                    page.get_by_role('button',name='确认删除此笔').click()
+                    page.get_by_role('button',name='确认移入回收站').click()
                     expect(page.locator('#chart .point')).to_have_count(2)
                     print('PASS edited purchase retains manually decoupled pricing and packaging units',flush=True)
+                    trash_flow()
                     page.set_viewport_size({'width':1280,'height':850});expect(loc('entry')).to_be_visible();expect(loc('history')).to_be_visible()
                     loc('manage-cats').click();loc('cat-name').fill('厨房湿巾');loc('cat-template').select_option('paper')
                     page.get_by_role('button',name='添加品类',exact=True).click()
@@ -291,6 +344,7 @@ def exercise(app_python,browser_path):
                     expect(page.locator('#chart .point')).to_have_count(2)
                     loc('manage-cats').click();page.get_by_role('button',name='彻底删除：洗衣液',exact=True).click()
                     expect(page.locator('.purge-box')).to_contain_text('2 笔实购')
+                    expect(page.locator('.purge-box')).to_contain_text('回收站 1 笔，共 3 笔')
                     loc('purge-name').fill('洗衣');expect(page.get_by_role('button',name='确认彻底删除：洗衣液')).to_be_disabled()
                     loc('purge-name').fill('洗衣液');page.get_by_role('button',name='确认彻底删除：洗衣液').click()
                     part('mgr-status','已彻底删除');loc('mgr-close').click();loc('h-cat').select_option(label='抽纸')
@@ -300,6 +354,7 @@ def exercise(app_python,browser_path):
                         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'),width
                     stability()
                     paged_history_and_security()
+                    trash_only_category()
                     page.get_by_role('button',name='退出',exact=True).click()
                     expect(page.get_by_role('button',name='登录',exact=True)).to_be_visible()
                     assert not errors,errors

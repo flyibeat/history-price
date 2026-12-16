@@ -22,7 +22,18 @@ class Category(models.Model):
         constraints = [models.UniqueConstraint(fields=['book','name_key'],name='book_unique_category_name')]
 
 
+class PurchaseQuerySet(models.QuerySet):
+    # The unfiltered manager is required for request replay and category-wide purges.
+    def live(self):
+        return self.filter(deleted_at__isnull=True)
+
+    def trashed(self):
+        return self.filter(deleted_at__isnull=False)
+
+
 class Purchase(models.Model):
+    objects = PurchaseQuerySet.as_manager()
+    deleted_at = models.DateTimeField(null=True, blank=True, editable=False)
     category = models.ForeignKey(Category,on_delete=models.CASCADE,related_name='purchases')
     date = models.DateField()
     channel = models.CharField(max_length=50)
@@ -38,7 +49,11 @@ class Purchase(models.Model):
     class Meta:
         ordering = ['date','pk']
         constraints = [models.UniqueConstraint(fields=['category','entry_key'],name='book_unique_purchase_request')]
-        indexes = [models.Index(fields=['category','date'],name='book_cat_date_idx')]
+        indexes = [
+            models.Index(fields=["category", "date"], name="book_cat_date_idx"),
+            models.Index(fields=["-deleted_at", "-id"], condition=models.Q(deleted_at__isnull=False),
+                         name="book_trash_date_idx"),
+        ]
 
 
 class Installation(models.Model):

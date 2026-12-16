@@ -72,7 +72,7 @@ function selected(){
  if(!r){el.textContent='当前没有购买记录。';return;}
  const rate=r.price===null?'当前比较单位不可换算':(r.estimated?'约 ':'')+r.price+' '+unitLabel();
  el.innerHTML='<div class="row-head"><strong>'+esc(r.product||cat().name)+'</strong><span class="tag">'+(r.lowest?'最低价记录':'选中记录')+(r.estimated?' · 估算':'')+'</span></div><p class="meta">'+esc([r.date,r.channel,r.promo].join(' · '))+'</p><p class="sub">'+esc(r.summary)+' · 实付 '+esc(r.amount)+' 元 · '+esc(rate)+'</p>'+(editable()?'<div class="purchase-actions">'+btn('edit-purchase','编辑此笔')+btn('delete-purchase','删除此笔','danger-text')+'</div>':'');
- if(state.del===r.id)el.insertAdjacentHTML('beforeend','<div class="inline-op"><p>删除 '+esc(r.date)+' 实付 '+esc(r.amount)+' 元的这笔实购？不能恢复。</p><div class="purchase-actions">'+btn('cancel-delete','取消')+btn('confirm-delete','确认删除此笔','danger-text')+'</div></div>');
+ if(state.del===r.id)el.insertAdjacentHTML('beforeend','<div class="inline-op"><p>将 '+esc(r.date)+' 实付 '+esc(r.amount)+' 元的这笔实购移入回收站？可随时恢复。</p><div class="purchase-actions">'+btn('cancel-delete','取消')+btn('confirm-delete','确认移入回收站','danger-text')+'</div></div>');
 }
 function addOrders(h,rows){
  for(const r of rows)h.lookup.set(r.id,r);
@@ -200,6 +200,7 @@ async function sync(preferred=state.id,{keep=true,pick=null,allowArchive=false}=
   throw e;
  }
  if(seq!==stateSeq)return;Object.assign(meta,data);
+ showTrashCount(meta.categories.reduce((n,c)=>n+c.trash_count,0));
  const c=meta.categories.find(x=>x.id===preferred&&(!x.archived||allowArchive));
  await activate(c?.id??active()[0]?.id??null,{keep,pick});
  if($('cat-manager').open)managerList();
@@ -241,15 +242,15 @@ function lockWrite(busy){
 }
 async function finishWrite(){
  const retry=$('retry-history');retry.hidden=true;retry.disabled=true;
- const {id,pick,note}=committed;
+ const {id,pick,note,allowArchive=false}=committed;
  try{
-  await sync(id,{keep:true,pick});
+  await sync(id,{keep:true,pick,allowArchive});
  }catch(e){
   const warning=note+' 历史刷新失败，请重新加载历史，不要重复提交。';
   message(warning);formMsg(warning,true);retry.hidden=false;retry.disabled=false;retry.focus();return;
  }
  committed=null;lockWrite(false);message(note);formMsg(note);navigate('history');
- $('hist-note').textContent=note+' 价格曲线已按全部实购重新计算。';
+ $('hist-note').textContent=note+' 历史已按当前筛选范围刷新。';
 }
 $('retry-history').onclick=run(async()=>{
  if(committed)return finishWrite();
@@ -274,13 +275,87 @@ async function writePurchase(url,data,note){
 $('selected-record').onclick=run(async e=>{const op=e.target.closest('[data-op]')?.dataset.op,r=state.hist?.lookup.get(state.selected);if(!r||!editable()||state.busy)return;
  if(op==='edit-purchase'){state.edit={id:r.id,version:r.version};state.mode='paid';$('amount').value=r.amount;$('b-date').value=r.date;$('b-name').value=r.product;$('b-channel').value=r.channel;$('b-promo').value=r.promo;state.entryUnit=r.entry_unit;$('e-quantity').value=r.entry_quantity;selectors();specFields(r.spec);modeUI();scheduleQuote();formMsg('保存将修改原单，不会新增一笔。');navigate('entry');}
  else if(op==='delete-purchase'||op==='cancel-delete'){state.del=op==='delete-purchase'?r.id:null;selected();}
- else if(op==='confirm-delete'&&state.del===r.id)await writePurchase('/api/buy/'+state.id+'/'+r.id+'/',{action:'delete',confirm:true,version:r.version},'已删除这笔实购。');
+ else if(op==='confirm-delete'&&state.del===r.id)await writePurchase('/api/buy/'+state.id+'/'+r.id+'/',{action:'delete',confirm:true,version:r.version},'已移入回收站，可在页面顶部恢复。');
 });
 $('draft').onsubmit=async e=>{e.preventDefault();if(state.busy||!editable()||!quoteOK)return;if(state.mode==='trial'){state.mode='paid';modeUI();scheduleQuote();formMsg('补全购买日期和渠道，再确认保存。');$('b-date').focus();return;}
  const id=state.id,editing=state.edit;
  const data={amount:$('amount').value.trim(),unit:state.entryUnit,quantity:$('e-quantity').value.trim(),spec:specInput(),date:$('b-date').value,channel:$('b-channel').value.trim(),promo:$('b-promo').value.trim(),product:$('b-name').value.trim()};let url='/api/buy/'+id+'/';if(editing){url+=editing.id+'/';Object.assign(data,{action:'update',version:editing.version});}else data.request_id=state.key;
  await writePurchase(url,data,editing?'实购修改已保存。':'实购已保存。');
 };
+const bin=$('trash');
+let trashPage=1,trashSeq=0,trashRows=new Map();
+function showTrashCount(count){
+ $('open-trash').textContent=count?'回收站（'+count+'）':'回收站';
+}
+function trashRow(item){
+ const title=item.product?item.category_name+' · '+item.product:item.category_name;
+ const details=[item.date,item.channel,item.promo].join(' · ');
+ const actions=item.archived?
+  '<p class="hint">原品类已移除，请先恢复品类。</p>'+btn('manage-archived','去管理品类'):
+  btn('restore-order','恢复原单','restore-order')+btn('purge-order','彻底删除','danger-text');
+ return [
+  '<li data-order="'+item.id+'"><div class="row-head"><strong>'+esc(title)+'</strong><span class="price-num">¥'+esc(item.amount)+'</span></div>',
+  '<p class="sub">'+esc(details)+'</p><p class="sub">'+esc(item.summary)+'</p>',
+  '<time class="hint">移入时间：'+esc(item.deleted)+'</time>',
+  '<div class="m-actions">'+actions+'</div></li>'
+ ].join('');
+}
+async function loadTrash(page){
+ const seq=++trashSeq;trashRows.clear();
+ $('trash-status').textContent='正在读取回收站…';$('trash-list').replaceChildren();
+ $('trash-nav').hidden=true;$('trash-reload').hidden=true;$('trash-body').scrollTop=0;
+ try{
+  const data=await api('/api/trash/?page='+page);if(!bin.open||seq!==trashSeq)return;
+  trashPage=data.page;showTrashCount(data.total);
+  for(const item of data.rows)trashRows.set(item.id,item);
+  $('trash-status').textContent=data.total?'共 '+data.total+' 笔 · 最近移入的在前':'回收站为空。';
+  $('trash-list').innerHTML=data.rows.map(trashRow).join('');
+  $('trash-page').textContent=data.page+' / '+data.pages;
+  $('trash-prev').disabled=data.page<=1;$('trash-next').disabled=data.page>=data.pages;$('trash-nav').hidden=data.pages<=1;
+ }catch(e){
+  if(!bin.open||seq!==trashSeq)return;
+  $('trash-status').textContent=e.message;$('trash-reload').hidden=false;
+ }
+}
+$('open-trash').onclick=()=>{if(state.busy||managerBusy)return;bin.showModal();loadTrash(1);};
+$('trash-close').onclick=()=>bin.close();
+bin.oncancel=e=>{if(state.busy)e.preventDefault();};
+bin.onclose=()=>{++trashSeq;trashRows.clear();$('trash-list').replaceChildren();};
+$('trash-prev').onclick=()=>loadTrash(trashPage-1);
+$('trash-next').onclick=()=>loadTrash(trashPage+1);
+$('trash-reload').onclick=()=>loadTrash(trashPage);
+function confirmPurge(row,item){
+ const actions=row.querySelector('.m-actions');
+ const warning='彻底删除 '+item.date+' 在'+item.channel+'实付 '+item.amount+' 元的订单？删除后无法从回收站恢复。';
+ actions.hidden=true;row.insertAdjacentHTML('beforeend','<div class="inline-op" role="alert"><p>'+esc(warning)+'</p><div class="m-actions">'+
+  btn('cancel-purge','取消')+btn('confirm-order-purge','确认彻底删除','danger-text')+'</div></div>');
+ row.querySelector('[data-op=cancel-purge]').focus();
+}
+$('trash-list').onclick=run(async e=>{
+ const button=e.target.closest('[data-op]');if(!button||state.busy)return;
+ const row=button.closest('[data-order]'),item=trashRows.get(Number(row.dataset.order));if(!item)return;
+ const op=button.dataset.op;
+ if(op==='manage-archived'){bin.close();await openManager();managerTab(true);return;}
+ if(op==='cancel-purge'){row.querySelector('.inline-op').remove();row.querySelector('.m-actions').hidden=false;row.querySelector('[data-op=purge-order]').focus();return;}
+ if(op==='purge-order'){confirmPurge(row,item);return;}
+ if(!['confirm-order-purge','restore-order'].includes(op))return;
+ const restore=op==='restore-order';
+ lockWrite(true);bin.inert=true;
+ $('trash-status').textContent=restore?'正在恢复…':'正在彻底删除…';
+ try{
+  await api('/api/trash/'+item.category+'/'+item.id+'/',{version:item.version,action:restore?'restore':'purge',confirm:!restore});
+ }catch(err){
+  bin.inert=false;lockWrite(false);trashRows.clear();$('trash-list').replaceChildren();$('trash-nav').hidden=true;
+  $('trash-status').textContent=err.message+' 请重新加载后核对。';$('trash-reload').hidden=false;$('trash-reload').focus();return;
+ }
+ bin.inert=false;bin.close();
+ const note=restore?'已恢复至“'+item.category_name+'”。':'已彻底删除这笔订单。';
+ // Keep drafts and filters intact when managing an order in another category.
+ if(!state.hist)resetFilters();
+ const pick=restore&&item.category===state.id?item.id:state.selected;
+ committed={id:state.id,pick,note,allowArchive:!!cat()?.archived};invalidateHistory();message(note);
+ await finishWrite();
+});
 let archivedTab=false, operation=null, managerBusy=false;
 const hints={piece:'可选：记录包装总件数。',paper:'可选：记录总包数、每包抽数或总净重。',weight:'可选：记录整单净重与卷数／件数。',liquid:'可选：照包装填写瓶袋数和每份净含量。'};
 function mgrMsg(s,bad=false){$('mgr-status').textContent=s;$('mgr-status').className='mgr-status'+(bad?' bad':'');}
@@ -289,9 +364,11 @@ function managerList(){const cats=meta.categories.filter(c=>c.archived===archive
  if(!cats.length){$('cat-list').innerHTML='<li class="hint">'+(archivedTab?'没有已移除的品类。':'没有可用品类；可新增或恢复。')+'</li>';return;}
  $('cat-list').innerHTML=cats.map(c=>{const n=esc(c.name),act=operation?.id===c.id?operation.op:null;let inline='';
  if(act==='rename')inline='<form class="inline-op" data-rename-form><label class="field">新名称<input id="rename-name" maxlength="32" autocomplete="off" value="'+n+'"></label><div class="m-actions"><button class="quiet-btn" type="submit">保存名称</button>'+rowButton('cancel',c,'取消')+'</div></form>';
- if(act==='archive')inline='<div class="inline-op"><p>将“'+n+'”移出可用列表？保留 '+c.count+' 笔实购，可查历史或恢复。</p><div class="m-actions">'+rowButton('cancel',c,'取消')+rowButton('confirm-archive',c,'确认移除',true)+'</div></div>';
- if(act==='purge')inline='<div class="inline-op purge-box"><h3 id="purge-question">彻底删除“'+n+'”？</h3><p>'+(c.count?'将一并清除 '+c.count+' 笔实购及对应的明细、最低价和价格曲线。':'0 笔实购，只会删除品类本身。')+' 此操作不能恢复。</p>'+(c.count?'<label class="field">输入完整品类名以确认<input id="purge-name" maxlength="32" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="purge-question purge-help"></label><p id="purge-help" class="hint" role="status">名称须完全一致，再点确认。</p>':'')+'<div class="m-actions">'+rowButton('cancel',c,'取消')+rowButton('confirm-purge',c,'确认彻底删除',true,c.count>0)+'</div></div>';
- return '<li data-cid="'+c.id+'"><div class="mrow"><div><strong>'+n+'</strong><span class="hint">'+esc(meta.templates[c.template])+' · '+c.count+' 笔实购</span></div><div class="m-actions">'+(c.archived?rowButton('view',c,'查看历史')+rowButton('restore',c,'恢复')+rowButton('purge',c,'彻底删除',true):rowButton('rename',c,'改名')+rowButton('archive',c,'移除'))+'</div></div>'+inline+'</li>';}).join('');}
+ const total=c.count+c.trash_count;
+ const counts=c.count+' 笔实购'+(c.trash_count?'，回收站 '+c.trash_count+' 笔':'');
+ if(act==='archive')inline='<div class="inline-op"><p>将“'+n+'”移出可用列表？保留 '+counts+'，可查历史或恢复。</p><div class="m-actions">'+rowButton('cancel',c,'取消')+rowButton('confirm-archive',c,'确认移除',true)+'</div></div>';
+ if(act==='purge')inline='<div class="inline-op purge-box"><h3 id="purge-question">彻底删除“'+n+'”？</h3><p>'+(total?'将一并清除 '+counts+'，共 '+total+' 笔订单及对应的明细、最低价和价格曲线。':'0 笔实购，只会删除品类本身。')+' 此操作不能恢复。</p>'+(total?'<label class="field">输入完整品类名以确认<input id="purge-name" maxlength="32" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="purge-question purge-help"></label><p id="purge-help" class="hint" role="status">名称须完全一致，再点确认。</p>':'')+'<div class="m-actions">'+rowButton('cancel',c,'取消')+rowButton('confirm-purge',c,'确认彻底删除',true,total>0)+'</div></div>';
+ return '<li data-cid="'+c.id+'"><div class="mrow"><div><strong>'+n+'</strong><span class="hint">'+esc(meta.templates[c.template])+' · '+counts+'</span></div><div class="m-actions">'+(c.archived?rowButton('view',c,'查看历史')+rowButton('restore',c,'恢复')+rowButton('purge',c,'彻底删除',true):rowButton('rename',c,'改名')+rowButton('archive',c,'移除'))+'</div></div>'+inline+'</li>';}).join('');}
 function managerTab(v){archivedTab=v;operation=null;managerList();mgrMsg(v?'可恢复，或彻底删除品类及其实购。':'移除保留历史；改名不改变包装信息样式或已有记录。');}
 async function openManager(){const d=$('cat-manager');operation=null;managerTab(!!cat()?.archived||!active().length);if(!d.open){d.showModal();$('mgr-close').focus({preventScroll:true});}await sync(state.id,{keep:true,pick:state.selected,allowArchive:!!cat()?.archived});}
 function templateOptions(){options($('cat-template'),Object.entries(meta.templates),$('cat-template').value||'piece');$('tpl-hint').textContent=hints[$('cat-template').value]||'';}
@@ -306,14 +383,16 @@ $('cat-list').onclick=run(async e=>{const b=e.target.closest('[data-op]');if(!b|
  if(op==='cancel'){operation=null;managerList();mgrMsg('已取消，数据未改动。');return;}
  if(op==='view'){if(!c.archived)return;$('cat-manager').close();await activate(id);navigate('history');return;}
  if(op==='restore'){await mutateCat(actions,{action:'restore',version:c.version},{id:state.id??id,tab:false,ok:'已恢复“'+c.name+'”。'});return;}
- if(op==='rename'||op==='archive'||op==='purge'){if((op==='purge')!==c.archived)return;operation={id,op,version:c.version,name:c.name,count:c.count};managerList();if(op==='rename'){$('rename-name').focus();$('rename-name').select();}else if(op==='purge'&&c.count)$('purge-name').focus();else $('cat-list').querySelector('[data-op=cancel]')?.focus();mgrMsg('请核对目标后操作。');return;}
+ if(op==='rename'||op==='archive'||op==='purge'){if((op==='purge')!==c.archived)return;operation={id,op,version:c.version,name:c.name,count:c.count,trashed:c.trash_count};managerList();if(op==='rename'){$('rename-name').focus();$('rename-name').select();}else if(op==='purge'&&(c.count||c.trash_count))$('purge-name').focus();else $('cat-list').querySelector('[data-op=cancel]')?.focus();mgrMsg('请核对目标后操作。');return;}
  if(operation?.id!==id)return;
  if(op==='confirm-archive'&&operation.op==='archive')await mutateCat(actions,{action:'archive',version:operation.version},{id:state.id===id?null:state.id,tab:false,ok:'已移除，原实购记录仍可查。'});
- if(op==='confirm-purge'&&operation.op==='purge'&&c.archived){const typed=$('purge-name')?.value||'';if(operation.count&&typed!==operation.name)return;await mutateCat(actions,{action:'purge',version:operation.version,count:operation.count,typed_name:typed,confirm:true},{id:state.id===id?null:state.id,tab:true,ok:'已彻底删除“'+c.name+'”及其 '+operation.count+' 笔实购。'});}
+ if(op==='confirm-purge'&&operation.op==='purge'&&c.archived){const typed=$('purge-name')?.value||'';if((operation.count||operation.trashed)&&typed!==operation.name)return;await mutateCat(actions,{action:'purge',version:operation.version,count:operation.count,trash_count:operation.trashed,typed_name:typed,confirm:true},{id:state.id===id?null:state.id,tab:true,ok:'已彻底删除“'+c.name+'”及其 '+(operation.count+operation.trashed)+' 笔订单。'});}
 });
 async function boot(){try{await sync(null,{keep:false});templateOptions();message('');}catch(e){message(e.message);}}
 document.addEventListener('visibilitychange',run(async()=>{
- if(document.hidden||state.busy||managerBusy||$('cat-manager').open||!state.hist)return;
+ if(document.hidden||state.busy||managerBusy||$('cat-manager').open)return;
+ if(bin.open){await loadTrash(trashPage);return;}
+ if(!state.hist)return;
  const pick=state.selected;invalidateHistory();
  await sync(state.id,{keep:true,pick,allowArchive:!!cat()?.archived});
 }));

@@ -1,4 +1,4 @@
-"""Check 0001 -> 0002 -> 0003 snapshots and units using disposable SQLite only."""
+"""Exercise all book migrations and snapshots using a disposable SQLite database only."""
 import os
 import sqlite3
 import subprocess
@@ -60,7 +60,12 @@ with tempfile.TemporaryDirectory(dir=scratch) as temp:
         assert connection.execute('PRAGMA foreign_key_check').fetchall()==[]
         print('PASS migrated 4 order types: preserved amounts, specs, precise quantities, legacy measurements and DB integrity',flush=True)
     snapshot_check("0003")
-    print("PASS old and upgraded snapshots restore all four source records",flush=True)
+    print(call('migrate', 'book', '0004', '--noinput').strip(), flush=True)
+    with closing(sqlite3.connect(db)) as connection:
+        assert connection.execute('SELECT COUNT(*) FROM book_purchase WHERE deleted_at IS NULL').fetchone()==(4,)
+        assert connection.execute('SELECT id,category_id,cents,spec,unit,quantity,legacy_quantities FROM book_purchase ORDER BY id').fetchall()==after
+    snapshot_check("0004")
+    print("PASS 0001 through 0004: historical orders remain live, snapshots preserve original data",flush=True)
     probe="""
 from fractions import Fraction
 from book.models import Purchase

@@ -12,4 +12,6 @@ urlpatterns = [
     path('api/category/<int:key>/',v.change_category),path('api/history/<int:key>/',v.history),
     path('api/quote/<int:key>/',v.quote),path('api/buy/<int:key>/',v.new_purchase),
     path('api/buy/<int:key>/<int:pk>/',v.change_purchase),path('export.csv',v.export_csv),
+    path('api/trash/', v.trash),
+    path('api/trash/<int:key>/<int:pk>/', v.change_trashed_purchase),
 ]

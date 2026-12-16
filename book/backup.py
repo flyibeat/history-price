@@ -3,6 +3,7 @@ import json
 import os
 import sqlite3
 from contextlib import closing
+from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,7 +12,7 @@ from uuid import UUID
 from . import pricing as pr
 
 
-MIGRATIONS = ("0001_initial", "0002_installation", "0003_purchase_units")
+MIGRATIONS = ("0001_initial", "0002_installation", "0003_purchase_units", "0004_purchase_trash")
 BASE_COLUMNS = {
     "django_migrations": "id app name applied",
     "auth_user": "id password last_login is_superuser username first_name last_name email is_staff is_active date_joined",
@@ -50,6 +51,8 @@ def check_schema(db):
     columns = check_table(db, "book_purchase", extra if version >= 3 else "")
     if version < 3 and set(extra.split()) & columns:
         raise ValueError("订单字段与迁移记录不符。")
+    if ("deleted_at" in columns) != (version >= 4):
+        raise ValueError("回收站字段与迁移记录不符。")
     for table, field, parent in (("book_notebook", "owner_id", "auth_user"),
                                  ("book_category", "book_id", "book_notebook"),
                                  ("book_purchase", "category_id", "book_category")):
@@ -64,11 +67,16 @@ def check_orders(db, version):
                   tuple(pr.TEMPLATES)).fetchone():
         raise ValueError("数据库包含未知包装样式。")
     columns = "p.unit,p.quantity,p.legacy_quantities" if version >= 3 else "NULL,NULL,NULL"
+    columns += ",p.deleted_at" if version >= 4 else ",NULL"
     rows = db.execute(f"""SELECT p.id,p.date,p.entry_key,p.cents,p.spec,c.template,c.roll,{columns}
                           FROM book_purchase p JOIN book_category c ON p.category_id=c.id""")
-    for pk, date, entry, cents, raw, kind, roll, unit, qty, measurements in rows:
+    for pk, date, entry, cents, raw, kind, roll, unit, qty, measurements, deleted_at in rows:
         try:
             pr.iso_date(date)
+            if deleted_at is not None:
+                if not isinstance(deleted_at, str) or len(deleted_at) < 19:
+                    raise ValueError
+                datetime.fromisoformat(deleted_at)
             UUID(str(entry))
             if type(cents) is not int or cents < 0:
                 raise ValueError

@@ -3,9 +3,11 @@ import json
 from dataclasses import dataclass
 
 from django.core.cache.backends.locmem import LocMemCache
+from django.core.paginator import Paginator
 from django.db import transaction
-from django.db.models import Count
-from .models import Notebook,Category
+from django.db.models import Count, Q
+from django.utils import timezone
+from .models import Notebook, Category, Purchase
 from . import pricing as pr
 
 DEFAULTS=(('抽纸','paper',False,'kg'),('卷纸','weight',True,'kg'),('洗衣液','liquid',False,'kg'),('柔顺剂','liquid',False,'mL'))
@@ -22,11 +24,14 @@ def notebook(user):
 
 
 def cat_dict(c):
-    return {'id':c.pk,'name':c.name,'template':c.template,'roll':c.roll,'measure':c.measure,'archived':c.archived,'version':c.version,'count':c.n,'units':pr.units_for(),'default_unit':pr.default_unit(c)}
+    return {'id':c.pk,'name':c.name,'template':c.template,'roll':c.roll,'measure':c.measure,'archived':c.archived,'version':c.version,'count':c.n,'trash_count':c.trashed,'units':pr.units_for(),'default_unit':pr.default_unit(c)}
 
 
 def state(user):
-    cats=notebook(user).categories.annotate(n=Count('purchases'))
+    cats = notebook(user).categories.annotate(
+        n=Count("purchases", filter=Q(purchases__deleted_at__isnull=True)),
+        trashed=Count("purchases", filter=Q(purchases__deleted_at__isnull=False)),
+    )
     return {'categories':[cat_dict(c) for c in cats],'templates':pr.TEMPLATES,'units':{k:{'label':v[2],'dp':v[3]} for k,v in pr.UNITS.items()},'liquid_rule':pr.LIQUID_RULE}
 
 
@@ -65,7 +70,7 @@ class Minimum:
 def scope(cat, params):
     unit=params.get('unit') or pr.default_unit(cat)
     if unit not in pr.UNITS:raise pr.Invalid('请选择有效的比较单位。')
-    q=cat.purchases.all()
+    q=cat.purchases.live()
     for k in ('channel','promo','product'):
         if params.get(k):
             v=pr.clean_text(params[k],k,80 if k=='product' else 50)
@@ -131,10 +136,29 @@ def minimum(cat, unit, q, key):
     return low
 
 
+def trash(user, params):
+    items = (Purchase.objects.trashed().filter(category__book__owner=user)
+             .select_related("category").order_by("-deleted_at", "-pk"))
+    page = Paginator(items, PAGE_SIZE).get_page(page_number(params.get("page", "1")))
+    rows = []
+    for item in page:
+        category = item.category
+        rows.append(dict(id=item.pk, version=item.version, category=category.pk,
+                         category_name=category.name, archived=category.archived,
+                         product=item.product, date=item.date.isoformat(), channel=item.channel,
+                         promo=item.promo, amount=pr.money(item.cents), summary=order_summary(category, item),
+                         deleted=timezone.localtime(item.deleted_at).strftime("%Y-%m-%d %H:%M")))
+    return dict(rows=rows, total=page.paginator.count, page=page.number, pages=page.paginator.num_pages)
+
+
+def order_summary(cat, p):
+    source = f"{p.quantity} {pr.UNITS[p.unit][2].removeprefix('元/')}"
+    return source + (" · " + pr.describe(cat, p.spec) if p.spec else "")
+
+
 def order_row(cat, p, unit, low):
     rate = pr.rate_for(p.unit, p.quantity, p.cents, unit, p.legacy_quantities)
-    source = f"{p.quantity} {pr.UNITS[p.unit][2].removeprefix('元/')}"
-    summary = source + (" · " + pr.describe(cat, p.spec) if p.spec else "")
+    summary = order_summary(cat, p)
     return dict(id=p.pk, version=p.version, date=p.date.isoformat(), channel=p.channel, promo=p.promo,
                 product=p.product, amount=pr.money(p.cents), spec=p.spec, entry_unit=p.unit,
                 entry_quantity=p.quantity, summary=summary, estimated=bool(rate and rate.estimated),
@@ -161,8 +185,8 @@ def history(cat, params):
         low, count, ties = scan(q, unit, points)
         result.update(points=points, total=count, low=low.pk if low else None, ties=ties,
                       comparable=len(points), estimates=sum(p["estimated"] for p in points),
-                      channels=list(cat.purchases.order_by("channel").values_list("channel", flat=True).distinct()),
-                      promos=list(cat.purchases.order_by("promo").values_list("promo", flat=True).distinct()))
+                      channels=list(cat.purchases.live().order_by("channel").values_list("channel", flat=True).distinct()),
+                      promos=list(cat.purchases.live().order_by("promo").values_list("promo", flat=True).distinct()))
     if "record" in params:
         page = q.filter(pk=page_number(params["record"]))
     else:
