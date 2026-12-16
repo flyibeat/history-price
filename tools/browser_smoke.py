@@ -78,6 +78,28 @@ def exercise(app_python,browser_path):
                 with page.expect_response(lambda r:'/api/buy/' in r.url and r.request.method=='POST') as done:loc('go').click()
                 assert done.value.status in (200,201),done.value.status
                 expect(loc('history')).to_be_visible()
+            def check_pricing_layout():
+                for mode in ('trial-mode','paid-mode'):
+                    loc(mode).click()
+                    loc('amount').press('Tab');expect(loc('e-unit')).to_be_focused()
+                    loc('e-unit').press('Tab');expect(loc('e-quantity')).to_be_focused()
+                    loc('e-quantity').press('Tab');expect(loc('packs')).to_be_focused()
+                    for width in (320,375,768,1280):
+                        page.set_viewport_size({'width':width,'height':850})
+                        pos=page.evaluate("""() => {
+                            const box = id => document.getElementById(id).getBoundingClientRect();
+                            const unit = box('e-unit'), qty = box('e-quantity');
+                            const pack = document.getElementById('specs').closest('fieldset').getBoundingClientRect();
+                            return {first: Math.max(box('e-cat').bottom, box('amount').bottom),
+                                    unit, qty, pack, paid: box('paid-fields')};
+                        }""")
+                        unit,qty=pos['unit'],pos['qty']
+                        assert pos['first']<=min(unit['top'],qty['top']), (mode,width,pos)
+                        assert unit['right']<=qty['left'] and abs(unit['bottom']-qty['bottom'])<2, (mode,width,pos)
+                        assert max(unit['bottom'],qty['bottom'])<=pos['pack']['top'], (mode,width,pos)
+                        if mode=='paid-mode':assert pos['pack']['bottom']<=pos['paid']['top'], (width,pos)
+                    page.set_viewport_size({'width':375,'height':812})
+                print('PASS pricing before optional packaging in trial and paid modes, including keyboard order',flush=True)
             def check_date_layout():
                 loc('paid-mode').click();loc('b-date').fill('2025-01-01')
                 for width in (320,375,390,480,481,560,768,900,1024,1280):
@@ -233,6 +255,7 @@ def exercise(app_python,browser_path):
                     expect(loc('e-unit')).to_have_value('sheet')
                     loc('amount').fill('24');loc('e-unit').select_option('hundred');loc('e-quantity').fill('24')
                     loc('packs').fill('24');loc('sheets').fill('100');text('q-price','1.00')
+                    check_pricing_layout()
                     check_date_layout();paid('纸品示例');text('min','1.00');expect(page.locator('#chart .point')).to_have_count(1)
                     loc('h-unit').select_option('liter');text('min','—');part('coverage','0 / 1')
                     expect(page.locator('#chart .point')).to_have_count(0);part('orders','不参与本单位比价')
