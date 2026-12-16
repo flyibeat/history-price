@@ -42,33 +42,117 @@ function graph(rows){
  const W=400,L=65,R=14,T=12,B=111,dp=meta.units[state.unit].dp;
  const [mn,mx]=rows.reduce(([lo,hi],r)=>[Math.min(lo,r.plot),Math.max(hi,r.plot)],[Infinity,-Infinity]);const pad=Math.max((mx-mn)*.22,mx*.025,10**-dp),lo=Math.max(0,mn-pad),hi=mx+pad;
  const d1=utcDay(rows[0].date),d2=utcDay(rows.at(-1).date);const x=r=>d1===d2?(L+W-R)/2:L+(W-L-R)*(utcDay(r.date)-d1)/(d2-d1),y=v=>B-(B-T)*(v-lo)/(hi-lo);
- let svg='<svg viewBox="0 0 400 140" role="group" aria-label="按购买日期排列的实购单价曲线">';for(const n of [hi,(hi+lo)/2,lo])svg+='<line class="gridline" x1="'+L+'" x2="'+(W-R)+'" y1="'+y(n)+'" y2="'+y(n)+'"/><text class="axis" x="'+(L-6)+'" y="'+(y(n)+4)+'" text-anchor="end">'+(n>=1e5?n.toExponential(1):n.toFixed(dp))+'</text>';
+ let svg='<svg viewBox="0 0 400 140" role="group" aria-label="按购买日期排列的实购单价曲线">';for(const n of [hi,(hi+lo)/2,lo])svg+='<line class="gridline" x1="'+L+'" x2="'+(W-R)+'" y1="'+y(n)+'" y2="'+y(n)+'"/><text class="axis" x="'+(L-6)+'" y="'+(y(n)+4)+'" text-anchor="end">'+(n>=1e5||(n>0&&Number(n.toFixed(dp))===0)?n.toExponential(1):n.toFixed(dp))+'</text>';
  if(rows.length>1)svg+='<path class="track" d="'+rows.map((r,i)=>(i?'L':'M')+x(r).toFixed(2)+' '+y(r.plot).toFixed(2)).join(' ')+'"/>';
- for(const r of rows){const label=esc([r.date,r.channel,r.promo,r.price+' '+unitLabel(),...(r.estimated?['估算']:[]),...(r.lowest?['最低价']:[])].join('，')),cl=r.lowest?'isdotmin':'dot';svg+='<g class="point" tabindex="0" role="button" data-rec="'+r.id+'" data-estimated="'+r.estimated+'" aria-label="'+label+'" transform="translate('+x(r)+' '+y(r.plot)+')"><title>'+label+'</title><circle r="22" fill="transparent"/>'+(r.lowest?'<circle class="ring" r="8"/>':'')+(r.estimated?'<path class="'+cl+'" d="M0 -6L6 0L0 6L-6 0Z"/>':'<circle class="'+cl+'" r="4.7"/>')+'</g>';}
+ const groups=new Map();
+ for(const r of rows){
+  const key=r.date+':'+r.plot;
+  if(!groups.has(key))groups.set(key,[]);groups.get(key).push(r);
+ }
+ for(const group of groups.values()){
+  const r=group[0],multiple=group.length>1;
+  if(multiple)for(const item of group)state.hist.overlap.set(item.id,group);
+  const label=esc([r.date,multiple?group.length+' 笔同价':r.channel,r.price+' '+unitLabel(),group.some(item=>item.estimated)?'含估算':'',r.lowest?'最低价':''].filter(Boolean).join('，'));
+  const cl=r.lowest?'isdotmin':'dot';
+  svg+='<g class="point" tabindex="0" role="button" data-rec="'+r.id+'" data-estimated="'+r.estimated+'" aria-label="'+label+'" transform="translate('+x(r)+' '+y(r.plot)+')"><title>'+label+'</title><circle r="22" fill="transparent"/>'+(r.lowest?'<circle class="ring" r="8"/>':'')+(r.estimated?'<path class="'+cl+'" d="M0 -6L6 0L0 6L-6 0Z"/>':'<circle class="'+cl+'" r="4.7"/>');
+  if(multiple)svg+='<text x="0" y="4" class="point-count" text-anchor="middle">'+group.length+'</text>';
+  svg+='</g>';
+ }
  svg+=d1===d2?'<text class="axis" x="'+x(rows[0])+'" y="134" text-anchor="middle">'+rows[0].date+'</text>':'<text class="axis" x="'+L+'" y="134">'+rows[0].date+'</text><text class="axis" x="386" y="134" text-anchor="end">'+rows.at(-1).date+'</text>';
  $('chart').innerHTML=svg+'</svg>';
 }
 function selected(){
- const r=state.hist?.rows.find(r=>r.id===state.selected),el=$('selected-record');
- document.querySelectorAll('[data-rec]').forEach(n=>n.setAttribute('aria-pressed',String(Number(n.dataset.rec)===state.selected)));
+ const r=state.hist?.lookup.get(state.selected),el=$('selected-record');
+ const group=state.hist?.overlap.get(state.selected);$('same-day').hidden=!group;
+ if(group)options($('same-orders'),group.map((item,i)=>[item.id,(i+1)+' · '+item.channel+(item.estimated?'（估算）':'')]),state.selected);
+ document.querySelectorAll('[data-rec]').forEach(n=>{
+  const id=Number(n.dataset.rec);const match=id===state.selected||(n.classList.contains('point')&&id===group?.[0].id);
+  n.setAttribute('aria-pressed',String(match));
+ });
  if(!r){el.textContent='当前没有购买记录。';return;}
  const rate=r.price===null?'当前比较单位不可换算':(r.estimated?'约 ':'')+r.price+' '+unitLabel();
  el.innerHTML='<div class="row-head"><strong>'+esc(r.product||cat().name)+'</strong><span class="tag">'+(r.lowest?'最低价记录':'选中记录')+(r.estimated?' · 估算':'')+'</span></div><p class="meta">'+esc([r.date,r.channel,r.promo].join(' · '))+'</p><p class="sub">'+esc(r.summary)+' · 实付 '+esc(r.amount)+' 元 · '+esc(rate)+'</p>'+(editable()?'<div class="purchase-actions">'+btn('edit-purchase','编辑此笔')+btn('delete-purchase','删除此笔','danger-text')+'</div>':'');
  if(state.del===r.id)el.insertAdjacentHTML('beforeend','<div class="inline-op"><p>删除 '+esc(r.date)+' 实付 '+esc(r.amount)+' 元的这笔实购？不能恢复。</p><div class="purchase-actions">'+btn('cancel-delete','取消')+btn('confirm-delete','确认删除此笔','danger-text')+'</div></div>');
 }
+function addOrders(h,rows){
+ for(const r of rows)h.lookup.set(r.id,r);
+ h.shown+=rows.length;
+ const list=rows.slice().reverse().map(r=>'<li><button type="button" data-rec="'+r.id+'"><span>'+esc(r.date+' · '+r.channel)+'<br><small>'+esc(r.promo)+'</small></span><span class="price-num">'+(r.price===null?'不参与本单位比价':(r.estimated?'约 ':'')+esc(r.price+' '+unitLabel()))+'</span></button></li>').join('');
+ $('orders').insertAdjacentHTML('beforeend',list);$('more-orders').hidden=h.shown>=h.total;
+ $('list-label').textContent='查看购买明细（'+(h.shown<h.total?h.shown+' / ':'')+h.total+' 笔）';
+}
+async function fetchDetails(h,params){
+ const start=endpoint('/api/history/'+state.id+'/');
+ try{
+  const page=await api(start+'&'+new URLSearchParams({...params,revision:h.revision}));
+  if(h!==state.hist||state.busy)return null;
+  if(page.revision===h.revision)return page.rows;
+ }catch(e){
+  if(h!==state.hist||state.busy)return null;
+  if(e.status!==409)throw e;
+ }
+ await refreshHistory();message('记录已有更新，已重新读取历史。');return null;
+}
+$('more-orders').onclick=run(async()=>{
+ const h=state.hist,btn=$('more-orders');if(!h||state.busy||btn.disabled)return;
+ btn.disabled=true;
+ try{const rows=await fetchDetails(h,{offset:h.shown});if(rows){addOrders(h,rows);selected();}}
+ finally{btn.disabled=false;}
+});
 function renderHistory(h,pick){
- state.hist=h;const low=h.rows.find(r=>r.id===h.low),limited=Object.values(state.filters).some(Boolean);
- $('scope-label').textContent=limited?'已筛选：'+Object.values(state.filters).filter(Boolean).join(' · '):'筛选渠道、活动、日期和商品';
- $('min-label').textContent=(limited?'筛选内最低单价':'历史最低单价')+(low?.estimated?'（估算）':'');$('min').textContent=low?.price||'—';$('min-unit').textContent=unitLabel();$('coverage').textContent='可比 '+h.comparable+' / '+h.total+' 笔实购'+(h.estimates?' · '+h.estimates+' 笔估算':'');const ties=h.rows.filter(r=>r.lowest).length;
- $('min-source').textContent=low?[low.date,low.channel,low.promo,...(ties>1?[ties+' 笔并列']:[])].join(' · '):'当前范围没有可比实购。';$('chart-unit').textContent=unitLabel()+' · 按购买日期';graph(h.rows.filter(r=>r.price!==null));
- $('chart-caption').textContent=h.estimates?'圆点为准确换算，菱形为重量与容量的近似折算。点选可查原单位和原规格。':h.total&&!h.comparable?'当前单位下没有可比数据，原订单仍在购买明细中。':h.comparable===1?'仅一笔可比实购，只显示一个点。':'每个点是一笔实购，未购买的日期不补点。';
- $('orders').innerHTML=h.rows.slice().reverse().map(r=>'<li><button type="button" data-rec="'+r.id+'"><span>'+esc(r.date+' · '+r.channel)+'<br><small>'+esc(r.promo)+'</small></span><span class="price-num">'+(r.price===null?'不参与本单位比价':(r.estimated?'约 ':'')+esc(r.price+' '+unitLabel()))+'</span></button></li>').join('');$('list-label').textContent='查看购买明细（'+h.total+' 笔）';
+ state.hist=h;h.lookup=new Map(h.pinned.map(r=>[r.id,r]));h.shown=0;
+ addOrders(h,h.rows);
+ const low=h.lookup.get(h.low),limited=Object.values(state.filters).some(Boolean);
+ h.lowRecord=low;h.overlap=new Map();
+ $('min-label').textContent=(limited?'筛选内最低单价':'历史最低单价')+(low?.estimated?'（估算）':'');$('min').textContent=low?.price||'—';$('min-unit').textContent=unitLabel();$('coverage').textContent='可比 '+h.comparable+' / '+h.total+' 笔实购'+(h.estimates?' · '+h.estimates+' 笔估算':'');const ties=h.ties;
+ $('min-source').textContent=low?[low.date,low.channel,low.promo,...(ties>1?[ties+' 笔并列']:[])].join(' · '):'当前范围没有可比实购。';$('chart-unit').textContent=unitLabel()+' · 按购买日期';graph(h.points);
+ $('chart-caption').textContent=h.estimates?'圆点为准确换算，菱形为重量与容量的近似折算。点选可查原单位和原规格。':h.total&&!h.comparable?'当前单位下没有可比数据，原订单仍在购买明细中。':h.comparable===1?'仅一笔可比实购，只显示一个点。':'按实购日期显示，未购买的日期不补点。';
+ if(h.overlap.size)$('chart-caption').textContent+=' 同日同价的点显示笔数，点选后可切换原单。';
  optionsWithFilter($('f-channel'),h.channels,'全部渠道',state.filters.channel);optionsWithFilter($('f-promo'),h.promos,'全部活动',state.filters.promo);
  for(const [id,vals] of [['channels',['京东','拼多多','天猫',...h.channels]],['promos',['无活动','618','双十一','双十二',...h.promos]]])$(id).replaceChildren(...[...new Set(vals)].map(v=>new Option(v,v)));
- state.selected=h.rows.some(r=>r.id===pick)?pick:h.low??h.rows[0]?.id??null;state.del=null;selected();
+ state.selected=h.lookup.has(pick)?pick:h.low??h.rows[0]?.id??null;state.del=null;selected();
 }
-function invalidateHistory(){++historySeq;++quoteSeq;clearTimeout(quoteTimer);quoteOK=false;$('go').disabled=true;state.hist=null;state.selected=null;$('min').textContent='—';$('min-source').textContent='正在读取…';$('coverage').textContent='';$('chart').replaceChildren();$('orders').replaceChildren();$('selected-record').replaceChildren();$('list-label').textContent='购买明细';}
-async function refreshHistory(pick=state.selected){invalidateHistory();if(!cat())return;const seq=historySeq;try{const h=await api(endpoint('/api/history/'+state.id+'/'));if(seq!==historySeq)return;renderHistory(h,pick);scheduleQuote();}catch(e){if(seq===historySeq){$('min-source').textContent=e.message;formMsg(e.message,true);}throw e;}}
+function clearQuote(){
+ ++quoteSeq;clearTimeout(quoteTimer);quoteOK=false;$('go').disabled=true;
+ $('quote').setAttribute('aria-busy','false');$('q-price').textContent='—';$('q-unit').textContent=unitLabel();
+ $('verdict').className='verdict';$('verdict').textContent='';$('breakeven').textContent='';$('ref-scope').textContent='';
+ $('quote-label').textContent=state.mode==='paid'?'本笔折算单价':'本次试算单价';
+}
+let lastHistoryError=null;
+function historyError(e){
+ lastHistoryError=e.message;clearQuote();
+ $('min-source').textContent=e.message;$('verdict').textContent='请核对筛选条件或重新加载历史。';
+ formMsg(e.message,true);
+ if(!state.busy&&e.status!==400){$('retry-history').hidden=false;$('retry-history').disabled=false;}
+}
+function clearHistoryError(){
+ if(!lastHistoryError)return;
+ if($('app-status').textContent===lastHistoryError)message();
+ if($('form-status').textContent===lastHistoryError)formMsg('');
+ $('retry-history').hidden=true;lastHistoryError=null;
+}
+function invalidateHistory(){
+ clearHistoryError();const limited=Object.values(state.filters).some(Boolean);
+ $('scope-label').textContent=limited?'已筛选：'+Object.values(state.filters).filter(Boolean).join(' · '):'筛选渠道、活动、日期和商品';
+ $('more-orders').hidden=true;
+ $('same-day').hidden=true;$('same-orders').replaceChildren();
+ ++historySeq;clearQuote();state.hist=null;state.selected=null;state.del=null;
+ $('min').textContent='—';$('min-label').textContent='历史最低单价';$('min-unit').textContent=unitLabel();
+ $('min-source').textContent='正在读取…';$('list-label').textContent='购买明细';
+ for(const id of ['chart','orders','coverage','chart-unit','chart-caption','selected-record'])$(id).replaceChildren();
+ $('hist-note').textContent='最低价与曲线使用同一批实购记录。';
+}
+async function refreshHistory(pick=state.selected){
+ clearTimeout(filterTimer);invalidateHistory();if(!cat())return;const seq=historySeq;
+ try{
+  const url=endpoint('/api/history/'+state.id+'/')+(pick?'&pick='+pick:'');
+  const h=await api(url);if(seq!==historySeq)return;
+  renderHistory(h,pick);scheduleQuote();
+ }catch(e){
+  if(seq!==historySeq)return;
+  historyError(e);throw e;
+ }
+}
 const idField=(id,label,v='',dec=false,placeholder='')=>'<label class="field">'+label+'<input id="'+id+'" type="text" inputmode="'+(dec?'decimal':'numeric')+'" maxlength="16" autocomplete="off" value="'+esc(v??'')+'" placeholder="'+esc(placeholder)+'"></label>';
 function specFields(s={}){const c=cat();if(!c)return;let out='',hint='';
  if(c.template==='piece'){out=idField('pieces','总件数',s.pieces??'');hint='包装件数仅作明细；比价按本次计价单位和本次总量计算。';}
@@ -80,41 +164,122 @@ function specFields(s={}){const c=cat();if(!c)return;let out='',hint='';
 function specInput(){const c=cat(),v=id=>$(id).value.trim();if(c.template==='piece')return{pieces:v('pieces')};if(c.template==='paper')return{packs:v('packs'),sheets:v('sheets'),grams:v('paper-g')};if(c.template==='weight')return{grams:v('roll-g'),count:v('roll-count')};return{bottles:v('bottles'),per:v('per-bottle'),measure:v('measure')};}
 function modeUI(){const paid=state.mode==='paid';$('trial-mode').setAttribute('aria-pressed',String(!paid));$('paid-mode').setAttribute('aria-pressed',String(paid));$('paid-fields').hidden=!paid;$('editing').hidden=!state.edit;$('e-cat').disabled=!!state.edit;$('entry-badge').textContent=state.edit?'修改原单':paid?'实购录入':'不记账';$('mode-note').textContent=paid?'填本商品分摊优惠、运费后的实付总额。':'修改即试算；不保存，也不会改变最低价和曲线。';$('amount-label').textContent=paid?'最终实付（元）':'到手总价（元）';$('go').textContent=state.edit?'保存修改':paid?'保存这笔实购':'用这份报价记实购';$('go').className=paid?'action':'action secondary';}
 function scheduleQuote(){
- const seq=++quoteSeq;clearTimeout(quoteTimer);quoteOK=false;$('go').disabled=true;$('quote').setAttribute('aria-busy','false');if(!editable())return;
- $('quote-label').textContent=state.mode==='paid'?'本笔折算单价':'本次试算单价';$('quote-tag').textContent=state.mode==='paid'?'保存后才入历史':'不入历史';$('q-unit').textContent=unitLabel();$('q-price').textContent='—';$('breakeven').textContent='';$('verdict').className='verdict';$('ref-scope').textContent='比较单位：'+unitLabel()+' · 对比范围：'+[cat().name,...Object.values(state.filters).filter(Boolean)].join(' · ');
+ clearQuote();if(!editable()||!state.hist||state.busy)return;const seq=quoteSeq;
+ $('quote-tag').textContent=state.mode==='paid'?'保存后才入历史':'不入历史';
+ $('ref-scope').textContent='比较单位：'+unitLabel()+' · 对比范围：'+[cat().name,...Object.values(state.filters).filter(Boolean)].join(' · ');
  if(!$('amount').value.trim()||!$('e-quantity').value.trim()){$('verdict').textContent='填写到手总价、本次计价单位和该单位的总量后即可比较。';return;}
  $('verdict').textContent='正在试算…';$('quote').setAttribute('aria-busy','true');const url=endpoint('/api/quote/'+state.id+'/'),data={amount:$('amount').value.trim(),unit:state.entryUnit,quantity:$('e-quantity').value.trim(),spec:specInput()};
- quoteTimer=setTimeout(async()=>{try{const q=await api(url,data);if(seq!==quoteSeq)return;$('q-price').textContent=q.price??'—';if(q.estimated)$('quote-label').textContent+='（估算）';$('verdict').textContent=q.verdict;$('verdict').className='verdict '+(q.verdict.includes('便宜')?'below':q.verdict.includes('贵')?'above':'');$('breakeven').textContent=q.cap===null?'':(q.approximate_comparison?'按此估算，整单上限为 ':'不高于最低价，整单最多 ')+q.cap+' 元。';quoteOK=true;$('go').disabled=state.busy;}catch(e){if(seq===quoteSeq)$('verdict').textContent=e.message;}finally{if(seq===quoteSeq)$('quote').setAttribute('aria-busy','false');}},160);
+ if(state.edit)Object.assign(data,{edit_id:state.edit.id,version:state.edit.version});
+ quoteTimer=setTimeout(async()=>{
+  try{
+   const q=await api(url,data);if(seq!==quoteSeq)return;
+   if(q.revision!==state.hist.revision||q.minimum!==(state.hist.lowRecord?.price??null)){
+    const pick=state.selected;invalidateHistory();$('verdict').textContent='实购记录有更新，正在重新核对…';
+    await sync(state.id,{pick});return;
+   }
+   $('q-price').textContent=q.price??'—';if(q.estimated)$('quote-label').textContent+='（估算）';
+   $('verdict').textContent=q.verdict;$('verdict').className='verdict '+(q.verdict.includes('便宜')?'below':q.verdict.includes('贵')?'above':'');
+   $('breakeven').textContent=q.cap===null?'':(q.approximate_comparison?'按此估算，整单上限为 ':'不高于最低价，整单最多 ')+q.cap+' 元。';
+   quoteOK=true;$('go').disabled=false;
+  }catch(e){if(seq===quoteSeq)$('verdict').textContent=e.message;else if(lastHistoryError===e.message)message(e.message);}
+  finally{if(seq===quoteSeq)$('quote').setAttribute('aria-busy','false');}
+ },160);
 }
-async function activate(id,{keep=false,pick=null}={}){const same=state.id===id;state.id=id;const c=cat();if(!(same&&keep)){
+async function activate(id,{keep=false,pick=null}={}){++stateSeq;const same=state.id===id;state.id=id;const c=cat();if(!(same&&keep)){
  const defaultUnit=c?.default_unit||'';state.unit=defaultUnit;
  if(!same||!state.entryUnit)state.entryUnit=defaultUnit;
- if(!same)$('e-quantity').value='';
+ $('e-quantity').value='';
  state.edit=null;state.mode='trial';state.key=uuid();resetFilters();$('amount').value='';$('b-date').value=today();$('b-channel').value='';$('b-promo').value='';$('b-name').value='';if(c)specFields();formMsg('');
 }selectors();if(editable())modeUI();await refreshHistory(pick);}
-async function sync(preferred=state.id,{keep=true,pick=null,allowArchive=false}={}){const seq=++stateSeq;const data=await api('/api/state/');if(seq!==stateSeq)return;Object.assign(meta,data);const c=meta.categories.find(x=>x.id===preferred&&(!x.archived||allowArchive));await activate(c?.id??active()[0]?.id??null,{keep,pick});if($('cat-manager').open)managerList();}
+async function sync(preferred=state.id,{keep=true,pick=null,allowArchive=false}={}){
+ const seq=++stateSeq;let data;
+ try{data=await api('/api/state/');}
+ catch(e){
+  if(seq!==stateSeq)return;
+  if(!state.hist&&!state.busy)historyError(e);
+  throw e;
+ }
+ if(seq!==stateSeq)return;Object.assign(meta,data);
+ const c=meta.categories.find(x=>x.id===preferred&&(!x.archived||allowArchive));
+ await activate(c?.id??active()[0]?.id??null,{keep,pick});
+ if($('cat-manager').open)managerList();
+}
 async function changeCat(id){if(state.edit&&state.id!==id&&!confirm('放弃尚未保存的修改？')){selectors();return;}await activate(id);}
 async function changeUnit(v){if(!cat()?.units.includes(v))return;state.unit=v;selectors();await refreshHistory();}
-function showRow(id){if(!state.hist?.rows.some(r=>r.id===id))return;state.selected=id;state.del=null;selected();}
+const showRow=run(async id=>{
+ const h=state.hist;if(!h||state.busy)return;
+ state.selected=id;state.del=null;
+ if(!h.lookup.has(id)){
+  $('selected-record').textContent='正在读取原单…';$('same-day').hidden=true;
+  const rows=await fetchDetails(h,{record:id});
+  if(!rows||h!==state.hist||id!==state.selected)return;
+  if(rows.length)h.lookup.set(id,rows[0]);
+ }
+ selected();
+});
+$('same-orders').onchange=e=>showRow(Number(e.target.value));
 for(const id of ['chart','orders'])$(id).addEventListener('click',e=>{const n=e.target.closest('[data-rec]');if(n)showRow(Number(n.dataset.rec));});$('chart').onkeydown=e=>{if(e.key===' '||e.key==='Enter'){const n=e.target.closest('[data-rec]');if(n){e.preventDefault();showRow(Number(n.dataset.rec));}}};
-for(const id of ['h-cat','e-cat'])$(id).onchange=run(e=>changeCat(Number(e.target.value)));$('h-unit').onchange=run(e=>changeUnit(e.target.value));$('e-unit').onchange=e=>{state.entryUnit=e.target.value;scheduleQuote();};
+for(const id of ['h-cat','e-cat'])$(id).onchange=run(e=>changeCat(Number(e.target.value)));$('h-unit').onchange=run(e=>changeUnit(e.target.value));
+$('e-unit').onchange=e=>{
+ if(state.entryUnit===e.target.value)return;state.entryUnit=e.target.value;
+ if($('e-quantity').value){$('e-quantity').value='';formMsg('计价单位已更改，请按新单位重新填写本次总量。');}
+ scheduleQuote();
+};
 for(const k of ['channel','promo','from','to'])$('f-'+k).onchange=run(async()=>{readFilters();await refreshHistory();});$('f-product').oninput=()=>{readFilters();invalidateHistory();clearTimeout(filterTimer);filterTimer=setTimeout(run(()=>refreshHistory()),180);};$('clear-filters').onclick=run(async()=>{resetFilters();await refreshHistory();});
-$('draft').addEventListener('input',e=>{if(e.target.id==='e-cat'||e.target.id==='e-unit')return;scheduleQuote();});$('specs').onchange=e=>{
+$('draft').addEventListener('input',e=>{if(['amount','e-quantity'].includes(e.target.id)||e.target.closest('#specs'))scheduleQuote();});$('specs').onchange=e=>{
  if(e.target.id==='measure'){const next={kg:'kilo',g:'gram',L:'liter',mL:'ml'}[e.target.value],unit=$('e-unit'),option=[...unit.options].find(x=>x.value===next);
   if(option&&state.entryUnit!==next){const hadQuantity=!!$('e-quantity').value.trim();state.entryUnit=next;unit.value=next;if(hadQuantity)$('e-quantity').value='';formMsg('本次计价单位已同步为'+option.textContent+'；'+(hadQuantity?'请按新单位重新填写本次总量。':'仍可单独调整。'));}}
  scheduleQuote();};
 $('trial-mode').onclick=()=>{if(state.edit&&!confirm('放弃尚未保存的编辑，转为试算？'))return;state.edit=null;state.mode='trial';modeUI();scheduleQuote();formMsg('');};$('paid-mode').onclick=()=>{state.mode='paid';modeUI();scheduleQuote();};$('cancel-edit').onclick=run(()=>activate(state.id));
 document.querySelectorAll('.mobile-nav button').forEach(b=>b.onclick=()=>navigate(b.dataset.view));$('return-active').onclick=run(()=>activate(active()[0]?.id??null));
-$('selected-record').onclick=run(async e=>{const op=e.target.closest('[data-op]')?.dataset.op,r=state.hist?.rows.find(x=>x.id===state.selected);if(!r||!editable()||state.busy)return;
+// Acknowledged writes are final. A failed read may only retry the read.
+let committed=null;
+function lockWrite(busy){
+ state.busy=busy;
+ for(const el of document.querySelectorAll('.topbar,.workbench,.mobile-nav'))el.inert=busy;
+ if(busy){++stateSeq;clearQuote();}else scheduleQuote();
+}
+async function finishWrite(){
+ const retry=$('retry-history');retry.hidden=true;retry.disabled=true;
+ const {id,pick,note}=committed;
+ try{
+  await sync(id,{keep:true,pick});
+ }catch(e){
+  const warning=note+' 历史刷新失败，请重新加载历史，不要重复提交。';
+  message(warning);formMsg(warning,true);retry.hidden=false;retry.disabled=false;retry.focus();return;
+ }
+ committed=null;lockWrite(false);message(note);formMsg(note);navigate('history');
+ $('hist-note').textContent=note+' 价格曲线已按全部实购重新计算。';
+}
+$('retry-history').onclick=run(async()=>{
+ if(committed)return finishWrite();
+ if(state.busy)return;
+ await sync(state.id,{pick:state.selected,allowArchive:!!cat()?.archived});templateOptions();
+});
+async function writePurchase(url,data,note){
+ const id=state.id;lockWrite(true);message();formMsg('正在保存…');
+ let saved;
+ try{saved=await api(url,data);}
+ catch(e){
+  lockWrite(false);
+  const warning=e.status?e.message:'未确认保存结果，请先核对历史；重试时请保留原表单。';
+  formMsg(warning,true);message(warning);return;
+ }
+ committed={id,pick:saved.id??null,note};
+ state.edit=null;state.mode='trial';state.key=uuid();resetFilters();invalidateHistory();
+ for(const name of ['amount','e-quantity','b-channel','b-promo','b-name'])$(name).value='';
+ $('b-date').value=today();specFields();modeUI();formMsg(note);message(note);
+ await finishWrite();
+}
+$('selected-record').onclick=run(async e=>{const op=e.target.closest('[data-op]')?.dataset.op,r=state.hist?.lookup.get(state.selected);if(!r||!editable()||state.busy)return;
  if(op==='edit-purchase'){state.edit={id:r.id,version:r.version};state.mode='paid';$('amount').value=r.amount;$('b-date').value=r.date;$('b-name').value=r.product;$('b-channel').value=r.channel;$('b-promo').value=r.promo;state.entryUnit=r.entry_unit;$('e-quantity').value=r.entry_quantity;selectors();specFields(r.spec);modeUI();scheduleQuote();formMsg('保存将修改原单，不会新增一笔。');navigate('entry');}
  else if(op==='delete-purchase'||op==='cancel-delete'){state.del=op==='delete-purchase'?r.id:null;selected();}
- else if(op==='confirm-delete'&&state.del===r.id){state.busy=true;try{await api('/api/buy/'+state.id+'/'+r.id+'/',{action:'delete',confirm:true,version:r.version});state.edit=null;await sync(state.id,{keep:false});message('已删除这笔实购。');}finally{state.busy=false;scheduleQuote();}}
+ else if(op==='confirm-delete'&&state.del===r.id)await writePurchase('/api/buy/'+state.id+'/'+r.id+'/',{action:'delete',confirm:true,version:r.version},'已删除这笔实购。');
 });
 $('draft').onsubmit=async e=>{e.preventDefault();if(state.busy||!editable()||!quoteOK)return;if(state.mode==='trial'){state.mode='paid';modeUI();scheduleQuote();formMsg('补全购买日期和渠道，再确认保存。');$('b-date').focus();return;}
- const id=state.id,editing=state.edit;state.busy=true;$('go').disabled=true;formMsg('正在保存…');
- try{const data={amount:$('amount').value.trim(),unit:state.entryUnit,quantity:$('e-quantity').value.trim(),spec:specInput(),date:$('b-date').value,channel:$('b-channel').value.trim(),promo:$('b-promo').value.trim(),product:$('b-name').value.trim()};let url='/api/buy/'+id+'/';if(editing){url+=editing.id+'/';Object.assign(data,{action:'update',version:editing.version});}else data.request_id=state.key;
- const saved=await api(url,data);state.edit=null;state.key=uuid();state.mode='trial';resetFilters();await sync(id,{keep:true,pick:saved.id});modeUI();navigate('history');const note=editing?'实购修改已保存。':'实购已保存。';formMsg(note);message(note);$('hist-note').textContent=note+' 价格曲线已按全部实购重新计算。';}
- catch(err){formMsg(err.message,true);}finally{state.busy=false;scheduleQuote();}
+ const id=state.id,editing=state.edit;
+ const data={amount:$('amount').value.trim(),unit:state.entryUnit,quantity:$('e-quantity').value.trim(),spec:specInput(),date:$('b-date').value,channel:$('b-channel').value.trim(),promo:$('b-promo').value.trim(),product:$('b-name').value.trim()};let url='/api/buy/'+id+'/';if(editing){url+=editing.id+'/';Object.assign(data,{action:'update',version:editing.version});}else data.request_id=state.key;
+ await writePurchase(url,data,editing?'实购修改已保存。':'实购已保存。');
 };
 let archivedTab=false, operation=null, managerBusy=false;
 const hints={piece:'可选：记录包装总件数。',paper:'可选：记录总包数、每包抽数或总净重。',weight:'可选：记录整单净重与卷数／件数。',liquid:'可选：照包装填写瓶袋数和每份净含量。'};
@@ -146,6 +311,11 @@ $('cat-list').onclick=run(async e=>{const b=e.target.closest('[data-op]');if(!b|
  if(op==='confirm-archive'&&operation.op==='archive')await mutateCat(actions,{action:'archive',version:operation.version},{id:state.id===id?null:state.id,tab:false,ok:'已移除，原实购记录仍可查。'});
  if(op==='confirm-purge'&&operation.op==='purge'&&c.archived){const typed=$('purge-name')?.value||'';if(operation.count&&typed!==operation.name)return;await mutateCat(actions,{action:'purge',version:operation.version,count:operation.count,typed_name:typed,confirm:true},{id:state.id===id?null:state.id,tab:true,ok:'已彻底删除“'+c.name+'”及其 '+operation.count+' 笔实购。'});}
 });
-async function boot(){try{await sync(null,{keep:false});templateOptions();message('');}catch(e){message(e.message+' 请刷新重试。');}}
+async function boot(){try{await sync(null,{keep:false});templateOptions();message('');}catch(e){message(e.message);}}
+document.addEventListener('visibilitychange',run(async()=>{
+ if(document.hidden||state.busy||managerBusy||$('cat-manager').open||!state.hist)return;
+ const pick=state.selected;invalidateHistory();
+ await sync(state.id,{keep:true,pick,allowArchive:!!cat()?.archived});
+}));
 boot();
 })();

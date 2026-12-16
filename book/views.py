@@ -1,5 +1,4 @@
 import csv
-import hashlib
 import json
 import uuid
 from functools import wraps
@@ -7,13 +6,14 @@ from django.contrib.auth.decorators import login_required
 from django.contrib.auth.views import LoginView
 from django.core.cache import cache
 from django.db import IntegrityError, transaction
+from django.db.models import F
 from django.http import FileResponse, Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, render
 from django.views.decorators.csrf import ensure_csrf_cookie
 from django.views.decorators.http import require_GET
 from pricebook.paths import BASE
 from .models import Category, Purchase
-from . import pricing as pr, service
+from . import accounts, pricing as pr, service
 
 
 class Conflict(ValueError):
@@ -31,7 +31,7 @@ def api(*methods):
             try:return fn(request,*args,**kwargs)
             except Http404:return JsonResponse({'error':'找不到该记录。'},status=404)
             except pr.Invalid as e:return JsonResponse({'error':str(e)},status=400)
-            except Conflict as e:return JsonResponse({'error':str(e)},status=409)
+            except (Conflict,service.StaleHistory) as e:return JsonResponse({'error':str(e)},status=409)
         return wrapped
     return decorate
 
@@ -72,21 +72,30 @@ class SignIn(LoginView):
         return super().dispatch(request,*args,**kwargs)
 
     def post(self,request,*args,**kwargs):
-        identity=request.META.get('REMOTE_ADDR','')+'|'+request.POST.get('username','')[:160].casefold()
-        self.limit_key='login:'+hashlib.sha256(identity.encode()).hexdigest()
-        if (cache.get(self.limit_key) or 0)>=8:
-            return HttpResponse('登录失败次数较多，请在五分钟后重试。',status=429,content_type='text/plain; charset=utf-8')
+        self.peer_key,self.account_key,self.notice_key=accounts.login_keys(request)
+        if cache.get(self.peer_key,0)>=8 or cache.get(self.account_key,0)>=20:
+            response=HttpResponse('登录失败次数较多，请在五分钟后重试。',status=429,content_type='text/plain; charset=utf-8')
+            response['Retry-After']='300'
+            return response
         return super().post(request,*args,**kwargs)
 
     def form_invalid(self,form):
-        if not cache.add(self.limit_key,1,300):
-            try:cache.incr(self.limit_key)
-            except ValueError:cache.add(self.limit_key,1,300)
+        peer=accounts.count_failure(self.peer_key)
+        total=accounts.count_failure(self.account_key)
+        accounts.count_failure(self.notice_key,86400)
+        if peer==8 or total==20:
+            accounts.logger.warning("登录失败次数达到限制，已暂时限制重试。")
         return super().form_invalid(form)
 
     def form_valid(self,form):
-        cache.delete(self.limit_key)
-        return super().form_valid(form)
+        response=super().form_valid(form)
+        failures=cache.get(self.notice_key,0)
+        cache.delete_many([self.peer_key,self.account_key,self.notice_key])
+        if failures:
+            self.request.session["login_failures"]=failures
+        else:
+            self.request.session.pop("login_failures",None)
+        return response
 
 
 @require_GET
@@ -150,7 +159,19 @@ def history(request,key):return JsonResponse(service.history(category_for(reques
 @api('POST')
 def quote(request,key):
     c=category_for(request,key);editable(c)
-    return JsonResponse(service.quote(c,request.GET,body(request)))
+    data=body(request)
+    original=None
+    if "edit_id" in data:
+        pk=data["edit_id"]
+        if type(pk) is not int or not 0<pk<2**63:raise pr.Invalid("请选择要修改的实购。")
+        original=get_object_or_404(c.purchases,pk=pk)
+        version(original,data)
+    return JsonResponse(service.quote(c,request.GET,data,original))
+
+
+def purchases_changed(category):
+    # Same transaction as the write. Replayed submissions never advance the revision.
+    Category.objects.filter(pk=category.pk).update(version=F("version")+1)
 
 
 @api('POST')
@@ -165,6 +186,7 @@ def new_purchase(request,key):
             if any(getattr(old,k)!=v for k,v in fields.items()):raise Conflict('同一提交标识已被使用，请核对实购历史。')
             return JsonResponse({'id':old.pk,'version':old.version,'replayed':True})
         item=Purchase.objects.create(category=c,entry_key=request_id,**fields)
+        purchases_changed(c)
     return JsonResponse({'id':item.pk,'version':item.version},status=201)
 
 
@@ -176,10 +198,12 @@ def change_purchase(request,key,pk):
         item=get_object_or_404(c.purchases.select_for_update(),pk=pk);version(item,b)
         if b.get('action')=='delete':
             if b.get('confirm') is not True:raise pr.Invalid('请确认删除此笔实购。')
-            item.delete();return JsonResponse({'deleted':True})
+            item.delete();purchases_changed(c)
+            return JsonResponse({"deleted":True})
         if b.get('action')!='update':raise pr.Invalid('未知的实购操作。')
         for k,v in service.purchase_fields(c,b,item).items():setattr(item,k,v)
         item.version+=1;item.save()
+        purchases_changed(c)
     return JsonResponse({'id':item.pk,'version':item.version})
 
 

@@ -1,4 +1,4 @@
-"""Exercise 0002 -> 0003 against a disposable SQLite database only."""
+"""Check 0001 -> 0002 -> 0003 snapshots and units using disposable SQLite only."""
 import os
 import sqlite3
 import subprocess
@@ -22,7 +22,7 @@ with tempfile.TemporaryDirectory(dir=scratch) as temp:
         if result.returncode:
             raise RuntimeError(result.stdout+'\n'+result.stderr)
         return result.stdout
-    print(call('migrate', 'book', '0002', '--noinput').strip(), flush=True)
+    print(call('migrate', 'book', '0001', '--noinput').strip(), flush=True)
     db=data/'ledger.sqlite3'
     with closing(sqlite3.connect(db)) as connection:
         uid=connection.execute("INSERT INTO auth_user(password,last_login,is_superuser,username,first_name,last_name,email,is_staff,is_active,date_joined) VALUES ('x','2025-01-01',0,'old-reader','','','',0,1,'2025-01-01') RETURNING id").fetchone()[0]
@@ -38,6 +38,14 @@ with tempfile.TemporaryDirectory(dir=scratch) as temp:
                                (cat,'2025-01-01','旧店','无活动','',uuid.uuid4().hex,cents,json.dumps(spec,ensure_ascii=False)))
         connection.commit()
         before=connection.execute('SELECT id,category_id,cents,spec FROM book_purchase ORDER BY id').fetchall()
+    def snapshot_check(label):
+        saved=Path(temp)/(label+'-backup.db'); restored=Path(temp)/(label+'-restored.db')
+        call('backup_book',saved);call('restore_book',saved,restored)
+        with closing(sqlite3.connect(restored)) as dbcopy:
+            assert dbcopy.execute('SELECT id,category_id,cents,spec FROM book_purchase ORDER BY id').fetchall()==before
+    snapshot_check("0001")
+    print(call('migrate', 'book', '0002', '--noinput').strip(), flush=True)
+    snapshot_check("0002")
     print(call('migrate', 'book', '0003', '--noinput').strip(), flush=True)
     with closing(sqlite3.connect(db)) as connection:
         after=connection.execute('SELECT id,category_id,cents,spec,unit,quantity,legacy_quantities FROM book_purchase ORDER BY id').fetchall()
@@ -51,6 +59,8 @@ with tempfile.TemporaryDirectory(dir=scratch) as temp:
         assert connection.execute('PRAGMA quick_check').fetchall()==[('ok',)]
         assert connection.execute('PRAGMA foreign_key_check').fetchall()==[]
         print('PASS migrated 4 order types: preserved amounts, specs, precise quantities, legacy measurements and DB integrity',flush=True)
+    snapshot_check("0003")
+    print("PASS old and upgraded snapshots restore all four source records",flush=True)
     probe="""
 from fractions import Fraction
 from book.models import Purchase

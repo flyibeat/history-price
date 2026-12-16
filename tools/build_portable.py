@@ -18,7 +18,7 @@ def build():
     run=ROOT/'build'/('portable-'+uuid.uuid4().hex)
     stage=run/'source';stage.mkdir(parents=True)
     # No VCS metadata, databases, real configs, credentials, tests or app instances.
-    files=['portable_entry.py','serve.py','manage.py','pricebook/__init__.py','pricebook/paths.py','pricebook/portable.py','pricebook/settings.py','pricebook/wsgi.py','pricebook/urls.py','pricebook/middleware.py','pricebook/network.py','book/__init__.py','book/apps.py','book/models.py','book/views.py','book/accounts.py','book/onboarding.py','book/service.py','book/pricing.py','book/backup.py','assets/site.css','assets/app.js','templates/index.html','templates/login.html','templates/first_owner.html','templates/accounts.html']
+    files=['portable_entry.py','serve.py','manage.py','pricebook/__init__.py','pricebook/paths.py','pricebook/portable.py','pricebook/settings.py','pricebook/wsgi.py','pricebook/urls.py','pricebook/middleware.py','pricebook/network.py','book/__init__.py','book/apps.py','book/models.py','book/views.py','book/accounts.py','book/onboarding.py','book/service.py','book/pricing.py','book/backup.py','assets/site.css','assets/app.js','templates/index.html','templates/login.html','templates/first_owner.html','templates/accounts.html','templates/account_security.html']
     files.extend(str(f.relative_to(ROOT)) for f in sorted((ROOT/'book'/'migrations').glob('*.py')))
     for rel in files:
         src=ROOT/rel;dest=stage/rel

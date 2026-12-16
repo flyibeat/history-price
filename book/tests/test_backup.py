@@ -28,3 +28,22 @@ class SafeSnapshot(TransactionTestCase):
             with closing(sqlite3.connect(src)) as db:db.execute('CREATE TABLE unrelated(id)')
             with self.assertRaises(ValueError):snapshot(src,dest)
             self.assertFalse(dest.exists())
+
+    def test_incomplete_or_inconsistent_snapshots_are_not_restorable(self):
+        owner=get_user_model().objects.create_user("sample")
+        c=notebook(owner).categories.first()
+        Purchase.objects.create(category=c,date="2026-01-01",channel="店",cents=1200,spec={},unit="sheet",quantity="24")
+        cases=["DROP TABLE book_installation", "ALTER TABLE book_purchase DROP COLUMN quantity",
+               "DELETE FROM django_migrations WHERE app='book' AND name='0002_installation'",
+               "UPDATE book_purchase SET quantity='0'", "UPDATE book_purchase SET unit='unknown'",
+               "UPDATE book_purchase SET legacy_quantities='[]'", "UPDATE book_purchase SET category_id=-1",
+               "UPDATE book_purchase SET spec='null'", "DROP TABLE django_session"]
+        with tempfile.TemporaryDirectory() as d:
+            for i,sql in enumerate(cases):
+                with self.subTest(sql=sql):
+                    src=Path(d)/f"src-{i}.db"; target=Path(d)/"new.db"
+                    with closing(sqlite3.connect(src)) as db:
+                        connection.connection.backup(db)
+                        db.execute(sql);db.commit()
+                    with self.assertRaises(ValueError):snapshot(src,target)
+                    self.assertFalse(target.exists())

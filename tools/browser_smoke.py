@@ -87,6 +87,91 @@ def exercise(app_python,browser_path):
                     assert not same or (pos['rightA']+2<=pos['leftB'] and pos['widthA']>=220), (width,pos)
                 page.set_viewport_size({'width':375,'height':812})
                 print('PASS date/channel fields do not crowd or overlap on mobile and desktop',flush=True)
+            def paged_history_and_security():
+                # All fixtures below live only in the disposable instance created in scratch().
+                command(app_python,env,"manage.py","shell","-c",
+                        "import sys; from django.contrib.auth import get_user_model; from book.models import Category,Purchase; "
+                        "get_user_model().objects.create_superuser('qa-owner',None,sys.stdin.read()); "
+                        "c=Category.objects.get(name='厨房用湿巾'); "
+                        "Purchase.objects.bulk_create([Purchase(category=c,unit='sheet',quantity='100',channel='样例',"
+                        "date='2025-02-01',spec={},cents=400+i) for i in range(51)]); "
+                        "Purchase.objects.create(category=c,unit='hundred',quantity='24',channel='迁移旧单',date='2024-01-01',"
+                        "spec={'packs':24,'sheets':100},legacy_quantities={'packs':'24','sheets':'2400'},cents=2400); "
+                        "c.version+=1; c.save(update_fields=['version'])",stdin=phrase)
+                page.reload();loc("h-cat").select_option(label="厨房用湿巾");part("coverage","55 / 55")
+                loc("list-label").click();expect(loc("orders").locator("li")).to_have_count(50)
+                with page.expect_response(lambda r:"record=" in r.url) as read:
+                    page.locator("#chart .point").first.focus();page.keyboard.press("Enter")
+                assert read.value.status==200
+                part("selected-record","迁移旧单");loc("more-orders").click()
+                expect(loc("orders").locator("li")).to_have_count(55);expect(loc("more-orders")).to_be_hidden()
+                loc("h-unit").select_option("pack");text("min","1.00");part("coverage","1 / 55")
+                page.get_by_role("button",name="编辑此笔").click();loc("amount").fill("21.60");text("q-price","0.90")
+                loc("e-quantity").fill("21");text("q-price","—");part("verdict","不能换算");loc("cancel-edit").click()
+                owner=browser.new_context(viewport={"width":375,"height":820})
+                try:
+                    admin=owner.new_page();admin.goto(origin+"/")
+                    admin.locator("[name=username]").fill("qa-owner");admin.locator("[name=password]").fill(phrase)
+                    admin.get_by_role("button",name="登录",exact=True).click();admin.wait_for_url(origin+"/")
+                    assert admin.evaluate("document.documentElement.scrollWidth<=innerWidth")
+                    admin.get_by_role("link",name="账户管理").click();admin.get_by_role("link",name="管理子账户").click()
+                    admin.locator("[name=current_password]").fill(phrase);admin.locator("summary").click()
+                    admin.get_by_role("button",name="确认停用").click();expect(admin.get_by_role("status")).to_contain_text("已停用")
+                    admin.locator("[name=current_password]").fill(phrase);admin.get_by_role("button",name="恢复子账户").click()
+                    expect(admin.get_by_role("status")).to_contain_text("已恢复");page.reload();page.wait_for_url("**/login/**")
+                finally:owner.close()
+                login(page);page.get_by_role("link",name="我的账户").click()
+                page.locator("[name=current_password]").fill(phrase);replacement=secrets.token_urlsafe(15)
+                for name in ("new_password1","new_password2"):page.locator(f"[name={name}]").fill(replacement)
+                page.get_by_role("button",name="保存新密码").click();expect(page.get_by_role("status")).to_contain_text("密码已更新")
+                page.get_by_role("link",name="返回账本").click();expect(loc("h-cat").locator("option")).to_have_count(4)
+                print("PASS paged history, on-demand chart details, legacy preview, disable/reactivate, password change",flush=True)
+            def stability():
+                # Isolate the new cases in the empty category created by the management check.
+                loc('h-cat').select_option(label='厨房用湿巾');part('coverage','0 / 0')
+                loc('amount').fill('24');loc('e-unit').select_option('hundred');loc('e-quantity').fill('24')
+                text('q-price','0.0100');loc('e-unit').select_option('sheet')
+                expect(loc('e-quantity')).to_have_value('');part('form-status','重新填写本次总量')
+                text('q-price','—');expect(loc('go')).to_be_disabled()
+                loc('e-unit').select_option('hundred');loc('e-quantity').fill('24');text('q-price','0.0100')
+                writes=[];page.on('request',lambda r:writes.append(r.url) if '/api/buy/' in r.url else None)
+                def interrupt_read(pattern='**/api/state/'):
+                    page.route(pattern,lambda r:r.fulfill(status=503,json={'error':'测试：刷新失败'}),times=1)
+                def recover(n):
+                    part('app-status','历史刷新失败');expect(loc('go')).to_be_disabled()
+                    assert loc('draft').evaluate('f=>Boolean(f.closest("[inert]"))')
+                    loc('retry-history').click();expect(loc('retry-history')).to_be_hidden()
+                    part('coverage',f'{n} / {n}');expect(loc('amount')).to_have_value('')
+                    expect(loc('go')).to_be_disabled();assert len(writes)==n,writes
+                interrupt_read();paid('新店');recover(1);text('min','0.0100')
+                page.get_by_role('button',name='编辑此笔').click();loc('amount').fill('12');text('q-price','0.0050')
+                interrupt_read('**/api/history/**');loc('go').click();part('app-status','历史刷新失败')
+                loc('retry-history').click();text('min','0.0050');part('coverage','1 / 1')
+                expect(loc('go')).to_be_disabled();assert len(writes)==2 and writes[1].startswith(writes[0]) and writes[1]!=writes[0]
+                loc('amount').fill('18');loc('e-quantity').fill('24');text('q-price','0.0075')
+                if not loc('range').evaluate('d=>d.open'):loc('scope-label').click()
+                loc('f-from').fill('2026-01-02');loc('f-to').fill('2026-01-01')
+                part('min-source','起始日期不能晚于截止日期');text('q-price','—');text('breakeven','')
+                expect(loc('go')).to_be_disabled();loc('clear-filters').click();text('q-price','0.0075')
+                expect(loc('form-status')).not_to_contain_text('起始日期不能晚于截止日期')
+                expect(loc('app-status')).not_to_contain_text('起始日期不能晚于截止日期')
+                other=browser.new_context(viewport={'width':1280,'height':850})
+                try:
+                    peer=other.new_page();peer.goto(origin+'/');peer.locator('[name=username]').fill(user);peer.locator('[name=password]').fill(phrase)
+                    peer.get_by_role('button',name='登录',exact=True).click();peer.wait_for_url(origin+'/')
+                    peer.locator('#h-cat').select_option(label='厨房用湿巾');expect(peer.locator('#min')).to_have_text('0.0050')
+                    for shop in ('乙','丙'):
+                        peer.locator('#amount').fill('6');peer.locator('#e-unit').select_option('hundred')
+                        peer.locator('#e-quantity').fill('24');peer.locator('#paid-mode').click();peer.locator('#b-channel').fill(shop)
+                        peer.locator('#go').click();expect(peer.locator('#selected-record')).to_contain_text(shop)
+                    loc('amount').fill('9');text('min','0.0025');part('verdict','50%');part('breakeven','6.00 元')
+                    expect(page.locator('#chart .point')).to_have_count(2);page.locator('#chart .point-count').click()
+                    expect(loc('same-orders').locator('option')).to_have_count(2)
+                    loc('same-orders').select_option(index=1);part('selected-record','丙')
+                    loc('same-orders').select_option(index=0);part('selected-record','乙')
+                    assert len(writes)==2,writes
+                finally:other.close()
+                print('PASS committed writes retry reads only, invalid filters, quantity reset, second device and overlapping points',flush=True)
             try:
                 with server(app_python,env):
                     login(page);part('coverage','0 / 0')
@@ -213,6 +298,8 @@ def exercise(app_python,browser_path):
                     for width in (375,768,1280):
                         page.set_viewport_size({'width':width,'height':850})
                         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'),width
+                    stability()
+                    paged_history_and_security()
                     page.get_by_role('button',name='退出',exact=True).click()
                     expect(page.get_by_role('button',name='登录',exact=True)).to_be_visible()
                     assert not errors,errors

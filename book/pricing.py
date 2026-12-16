@@ -191,7 +191,9 @@ def fixed(v,dp):
     with localcontext() as ctx:
         ctx.prec=80; val=Decimal(v.numerator)/Decimal(v.denominator)
         while dp<8 and val and abs(val)<Decimal('0.5')/(10**dp):dp+=1
-        return format(val.quantize(Decimal(1).scaleb(-dp),rounding=ROUND_HALF_UP),'f')
+        rounded=val.quantize(Decimal(1).scaleb(-dp),rounding=ROUND_HALF_UP)
+        if val>0 and not rounded:return "小于 0.00000001"
+        return format(rounded,'f')
 
 
 def cap_cents(low_cents,current_rate,low_rate):
