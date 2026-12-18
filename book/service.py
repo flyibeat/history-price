@@ -213,7 +213,7 @@ def quote(cat,params,body,existing=None):
     low=minimum(cat,unit,q,key)
     rate=pr.rate_for(fields["unit"],fields["quantity"],fields["cents"],unit,fields["legacy_quantities"])
     label,dp=pr.UNITS[unit][2:]
-    out={'revision':cat.version,'minimum':pr.fixed(low.rate.value,dp) if low else None,'unit':unit,'label':label,'price':None,'estimated':False,'verdict':'本次计价单位与当前比较单位不能换算；仍可保存实购。','cap':None,'approximate_comparison':False}
+    out={'revision':cat.version,'minimum':pr.fixed(low.rate.value,dp) if low else None,'unit':unit,'label':label,'price':None,'estimated':False,'verdict':'本次计价单位与单价显示单位不能换算；仍可保存实购。','cap':None,'approximate_comparison':False}
     if rate is None:return out
     out.update(price=pr.fixed(rate.value,dp),estimated=rate.estimated)
     if not low:

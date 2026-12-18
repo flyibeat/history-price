@@ -167,7 +167,45 @@ def run(exe, browser, app_python=None):
                         assert db.execute('select count(*) from book_purchase').fetchone()==(1,)
                     assert not errors and not trap.exists() and not (cwd/'data').exists();log=(data/'logs'/'backend.log').read_text(encoding='utf-8');assert pin not in log and a_phrase not in log and m_phrase not in log
                     print('PASS move whole directory and restart: accounts, key, original purchase and minimum retained',flush=True)
+                # Console-only owner password recovery on the real executable, with the
+                # program stopped and a pipe standing in for the hidden keyboard input.
+                new_phrase='N!'+secrets.token_hex(3)
+                backups_before=set((data/'backups').glob('before-password-reset-*.sqlite3'))
+                with closing(sqlite3.connect((data/'ledger.sqlite3').as_uri()+'?mode=ro',uri=True)) as db:
+                    old_hash=db.execute('select password from auth_user where username=?',(admin,)).fetchone()[0]
+                with running(copy,cwd,env):
+                    busy=subprocess.run([str(copy),'--reset-owner-password'],cwd=cwd,env=env,input=(new_phrase+'\n'+new_phrase+'\n').encode('utf-8'),stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=60)
+                    assert busy.returncode!=0 and '请先退出' in decode(busy.stdout),decode(busy.stdout)
+                reset=subprocess.run([str(copy),'--reset-owner-password'],cwd=cwd,env=env,input=(new_phrase+'\n'+new_phrase+'\n').encode('utf-8'),stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=60)
+                output=decode(reset.stdout)
+                assert reset.returncode==0,(reset.returncode,output)
+                assert f'已重置管理员账号 {admin} 的密码。' in output and new_phrase not in output,output
+                added=set((data/'backups').glob('before-password-reset-*.sqlite3'))-backups_before
+                assert len(added)==1,added
+                with closing(sqlite3.connect(next(iter(added)).as_uri()+'?mode=ro',uri=True)) as backup:
+                    assert backup.execute('pragma quick_check').fetchone()==('ok',)
+                    assert backup.execute('select count(*) from book_purchase').fetchone()==(1,)
+                    assert backup.execute('select password from auth_user where username=?',(admin,)).fetchone()[0]==old_hash
+                with closing(sqlite3.connect((data/'ledger.sqlite3').as_uri()+'?mode=ro',uri=True)) as db:
+                    assert db.execute('select password from auth_user where username=?',(admin,)).fetchone()[0]!=old_hash
+                ctx.close();ctx=br.new_context(viewport={'width':1280,'height':850});page=ctx.new_page();page.on('pageerror',lambda e:errors.append(str(e)));page.set_default_timeout(7500)
+                with running(copy,cwd,env):
+                    page.goto(url+'/login/');page.locator('[name=username]').fill(admin);page.locator('[name=password]').fill(a_phrase);page.get_by_role('button',name='登录',exact=True).click();expect(page.get_by_text('账号或密码不正确，或此账号不可用。')).to_be_visible()
+                    login(admin,new_phrase);page.locator('#h-unit').select_option('hundred');expect(page.locator('#coverage')).to_contain_text('1 / 1');expect(page.locator('#min')).to_have_text('1.00')
+                    with closing(sqlite3.connect((data/'ledger.sqlite3').as_uri()+'?mode=ro',uri=True)) as db:
+                        assert db.execute('select count(*),sum(is_superuser) from auth_user').fetchone()==(2,1)
+                        assert db.execute('select count(*) from book_purchase').fetchone()==(1,)
+                assert not trap.exists() and not (cwd/'data').exists()
+                print('PASS console reset needs the instance idle, backs up first, rejects the old password and keeps the ledger',flush=True)
             finally:ctx.close();br.close()
+        # A mistyped flag must fail loudly instead of silently starting the server.
+        try:
+            typo=subprocess.run([str(copy),'--reset-owner-passwrod'],cwd=cwd,env=env,capture_output=True,timeout=30)
+        except subprocess.TimeoutExpired:
+            raise AssertionError('A mistyped flag started the server instead of failing')
+        assert typo.returncode!=0 and '未知或多余的命令行参数' in decode(typo.stderr+typo.stdout),decode(typo.stderr+typo.stdout)
+        assert not trap.exists() and not (cwd/'data').exists()
+        print('PASS unknown command-line flag fails instead of starting the server',flush=True)
         if app_python:check_legacy_upgrade(app_python,copy,cwd,env,url)
         # Invalid configuration must remain untouched, not silently replaced or reset.
         bad=data/'config.toml';bad.write_text('port = "invalid"\n',encoding='utf-8');r=subprocess.run([str(copy)],cwd=cwd,env=env,capture_output=True,timeout=30);assert r.returncode!=0 and bad.read_text(encoding='utf-8')=='port = "invalid"\n';assert not trap.exists();print('PASS damaged config fails closed; no alternate data directory',flush=True)

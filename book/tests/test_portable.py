@@ -22,11 +22,13 @@ class PortableFiles(SimpleTestCase):
         program = """
 import runpy, sys
 from unittest.mock import patch
+entry = sys.argv[1]
+sys.argv = [entry]
 def start(_):
     print('数据目录')
     raise ValueError('模拟错误')
 with patch('pricebook.portable.main', start):
-    runpy.run_path(sys.argv[1], run_name='__main__')
+    runpy.run_path(entry, run_name='__main__')
 """
         result = subprocess.run([sys.executable, '-B', '-c', program, str(entry)],
                                 cwd=entry.parent, capture_output=True, timeout=20,

@@ -210,9 +210,7 @@ def main(home):
     root = Path(home).resolve() / 'data'
     # Deliberately do not fall back to a temp directory, even on permission errors.
     root.mkdir(mode=0o777 if os.name=='nt' else 0o700,exist_ok=True)
-    for file in (root,root/'config.toml',root/'secret.key',root/'ledger.sqlite3',root/'.instance.lock',root/'logs',root/'backups',root/'首次设置码.txt',root/'.instance-ready'):
-        if file.is_symlink() or getattr(file,'is_junction',lambda:False)():
-            raise ValueError('便携数据路径包含链接或联接，已停止，请使用实际目录。')
+    check_data_paths(root)
     with instance_lock(root):
         logger, handler = logger_for(root)
         try:
@@ -224,3 +222,28 @@ def main(home):
             raise
         finally:
             logger.removeHandler(handler);handler.close()
+
+
+def check_data_paths(root):
+    for file in (root,root/'config.toml',root/'secret.key',root/'ledger.sqlite3',root/'.instance.lock',root/'logs',root/'backups',root/'首次设置码.txt',root/'.instance-ready'):
+        if file.is_symlink() or getattr(file,'is_junction',lambda:False)():
+            raise ValueError('便携数据路径包含链接或联接，已停止，请使用实际目录。')
+
+
+def reset_owner_password(home):
+    """Console-only owner password recovery for this portable instance; never serves HTTP."""
+    root = Path(home).resolve() / 'data'
+    if not root.is_dir():
+        raise ValueError('未找到数据目录：'+str(root)+'。请先正常启动买价簿并创建管理员。')
+    check_data_paths(root)
+    if not (root/'ledger.sqlite3').is_file() or not (root/'secret.key').is_file():
+        raise ValueError('数据目录缺少 ledger.sqlite3 或 secret.key，未修改任何数据。请核对实例目录。')
+    os.environ['DJANGO_SETTINGS_MODULE']='pricebook.settings'
+    os.environ['PRICEBOOK_PORTABLE_BOOT']='1'
+    os.environ['PRICEBOOK_DATA_DIR']=str(root)
+    os.environ.pop('PRICEBOOK_PUBLIC_ORIGIN',None)
+    os.environ.pop('PRICEBOOK_SECRET_KEY',None)
+    import django
+    django.setup()
+    from book.recovery import run
+    return run(root)
