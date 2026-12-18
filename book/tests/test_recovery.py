@@ -20,7 +20,9 @@ from pricebook.portable import instance_lock
 
 class OwnerRecovery(TransactionTestCase):
     def setUp(self):
-        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        # Resolve once: on a CI runner the temp directory may come back as an 8.3
+        # short name (RUNNER~1); recovery.run() resolves its root before printing it.
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.db = self.root / "ledger.sqlite3"
         self.enterContext(override_settings(DATA_DIR=self.root))
         self.addCleanup(connection.close)
