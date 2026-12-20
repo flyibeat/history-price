@@ -5,6 +5,11 @@ const $ = id => document.getElementById(id);
 const esc = x => String(x ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const meta = {categories:[],templates:{},units:{},liquid_rule:''};
 const state = {id:null,unit:'',entryUnit:'',quoteUnit:'',mode:'trial',hist:null,selected:null,edit:null,del:null,busy:false,filters:{},key:null};
+// Only view preferences live in this browser. Prices, history and permissions stay on the server.
+const prefsKey='pricebook:prefs:'+(document.body.dataset.user||'');
+function readPrefs(){try{const p=JSON.parse(localStorage.getItem(prefsKey));if(p&&p.v===1&&(p.category===null||Number.isInteger(p.category))&&p.units&&typeof p.units==='object')return p;}catch(e){}return {v:1,category:null,units:{}};}
+function savePrefs(p){try{localStorage.setItem(prefsKey,JSON.stringify(p));}catch(e){}}
+function rememberPrefs(){const c=cat();if(!c)return;const p=readPrefs();p.units[c.id]={unit:state.unit,quote:state.quoteUnit,entry:state.entryUnit};if(!c.archived)p.category=c.id;savePrefs(p);}
 let stateSeq=0, historySeq=0, quoteSeq=0, quoteTimer, filterTimer, quoteOK=false;
 const cat=()=>meta.categories.find(c=>c.id===state.id);
 const active=()=>meta.categories.filter(c=>!c.archived);
@@ -187,11 +192,12 @@ function scheduleQuote(){
  },160);
 }
 async function activate(id,{keep=false,pick=null}={}){++stateSeq;const same=state.id===id;state.id=id;const c=cat();if(!(same&&keep)){
- const defaultUnit=c?.default_unit||'';state.unit=defaultUnit;state.quoteUnit='';
- if(!same||!state.entryUnit)state.entryUnit=defaultUnit;
+ const defaultUnit=c?.default_unit||'';const saved=c&&readPrefs().units[c.id];
+ state.unit=saved&&c.units.includes(saved.unit)?saved.unit:defaultUnit;state.quoteUnit=saved&&c.units.includes(saved.quote)?saved.quote:'';
+ if(!same||!state.entryUnit)state.entryUnit=saved&&c.units.includes(saved.entry)?saved.entry:defaultUnit;
  $('e-quantity').value='';
  state.edit=null;state.mode='trial';state.key=uuid();resetFilters();$('amount').value='';$('b-date').value=today();$('b-channel').value='';$('b-promo').value='';$('b-name').value='';if(c)specFields();formMsg('');
-}selectors();if(editable())modeUI();await refreshHistory(pick);}
+}if(c&&!c.archived)rememberPrefs();selectors();if(editable())modeUI();await refreshHistory(pick);}
 async function sync(preferred=state.id,{keep=true,pick=null,allowArchive=false}={}){
  const seq=++stateSeq;let data;
  try{data=await api('/api/state/');}
@@ -201,13 +207,16 @@ async function sync(preferred=state.id,{keep=true,pick=null,allowArchive=false}=
   throw e;
  }
  if(seq!==stateSeq)return;Object.assign(meta,data);
+ const known=new Set(meta.categories.map(c=>c.id)),p=readPrefs();let pruned=false;
+ for(const k of Object.keys(p.units))if(!known.has(Number(k))){delete p.units[k];pruned=true;}
+ if(p.category!==null&&!known.has(p.category)){p.category=null;pruned=true;}if(pruned)savePrefs(p);
  showTrashCount(meta.categories.reduce((n,c)=>n+c.trash_count,0));
  const c=meta.categories.find(x=>x.id===preferred&&(!x.archived||allowArchive));
  await activate(c?.id??active()[0]?.id??null,{keep,pick});
  if($('cat-manager').open)managerList();
 }
 async function changeCat(id){if(state.edit&&state.id!==id&&!confirm('放弃尚未保存的修改？')){selectors();return;}await activate(id);}
-async function changeUnit(v){if(!cat()?.units.includes(v))return;state.unit=v;selectors();await refreshHistory();}
+async function changeUnit(v){if(!cat()?.units.includes(v))return;state.unit=v;rememberPrefs();selectors();await refreshHistory();}
 const showRow=run(async id=>{
  const h=state.hist;if(!h||state.busy)return;
  state.selected=id;state.del=null;
@@ -221,16 +230,16 @@ const showRow=run(async id=>{
 });
 $('same-orders').onchange=e=>showRow(Number(e.target.value));
 for(const id of ['chart','orders'])$(id).addEventListener('click',e=>{const n=e.target.closest('[data-rec]');if(n)showRow(Number(n.dataset.rec));});$('chart').onkeydown=e=>{if(e.key===' '||e.key==='Enter'){const n=e.target.closest('[data-rec]');if(n){e.preventDefault();showRow(Number(n.dataset.rec));}}};
-for(const id of ['h-cat','e-cat'])$(id).onchange=run(e=>changeCat(Number(e.target.value)));$('h-unit').onchange=run(e=>changeUnit(e.target.value));$('q-unit').onchange=e=>{const v=e.target.value;if(!cat()?.units.includes(v))return;state.quoteUnit=v===state.unit?'':v;scheduleQuote();};
+for(const id of ['h-cat','e-cat'])$(id).onchange=run(e=>changeCat(Number(e.target.value)));$('h-unit').onchange=run(e=>changeUnit(e.target.value));$('q-unit').onchange=e=>{const v=e.target.value;if(!cat()?.units.includes(v))return;state.quoteUnit=v===state.unit?'':v;rememberPrefs();scheduleQuote();};
 $('e-unit').onchange=e=>{
- if(state.entryUnit===e.target.value)return;state.entryUnit=e.target.value;
+ if(state.entryUnit===e.target.value)return;state.entryUnit=e.target.value;rememberPrefs();
  if($('e-quantity').value){$('e-quantity').value='';formMsg('计价单位已更改，请按新单位重新填写本次总量。');}
  scheduleQuote();
 };
 for(const k of ['channel','promo','from','to'])$('f-'+k).onchange=run(async()=>{readFilters();await refreshHistory();});$('f-product').oninput=()=>{readFilters();invalidateHistory();clearTimeout(filterTimer);filterTimer=setTimeout(run(()=>refreshHistory()),180);};$('clear-filters').onclick=run(async()=>{resetFilters();await refreshHistory();});
 $('draft').addEventListener('input',e=>{if(['amount','e-quantity'].includes(e.target.id)||e.target.closest('#specs'))scheduleQuote();});$('specs').onchange=e=>{
  if(e.target.id==='measure'){const next={kg:'kilo',g:'gram',L:'liter',mL:'ml'}[e.target.value],unit=$('e-unit'),option=[...unit.options].find(x=>x.value===next);
-  if(option&&state.entryUnit!==next){const hadQuantity=!!$('e-quantity').value.trim();state.entryUnit=next;unit.value=next;if(hadQuantity)$('e-quantity').value='';formMsg('本次计价单位已同步为'+option.textContent+'；'+(hadQuantity?'请按新单位重新填写本次总量。':'仍可单独调整。'));}}
+  if(option&&state.entryUnit!==next){const hadQuantity=!!$('e-quantity').value.trim();state.entryUnit=next;unit.value=next;rememberPrefs();if(hadQuantity)$('e-quantity').value='';formMsg('本次计价单位已同步为'+option.textContent+'；'+(hadQuantity?'请按新单位重新填写本次总量。':'仍可单独调整。'));}}
  scheduleQuote();};
 $('trial-mode').onclick=()=>{if(state.edit&&!confirm('放弃尚未保存的编辑，转为试算？'))return;state.edit=null;state.mode='trial';modeUI();scheduleQuote();formMsg('');};$('paid-mode').onclick=()=>{state.mode='paid';modeUI();scheduleQuote();};$('cancel-edit').onclick=run(()=>activate(state.id));
 document.querySelectorAll('.mobile-nav button').forEach(b=>b.onclick=()=>navigate(b.dataset.view));$('return-active').onclick=run(()=>activate(active()[0]?.id??null));
@@ -268,7 +277,7 @@ async function writePurchase(url,data,note){
   formMsg(warning,true);message(warning);return;
  }
  committed={id,pick:saved.id??null,note};
- state.edit=null;state.mode='trial';state.quoteUnit='';state.key=uuid();resetFilters();invalidateHistory();
+ state.edit=null;state.mode='trial';state.key=uuid();resetFilters();invalidateHistory();
  for(const name of ['amount','e-quantity','b-channel','b-promo','b-name'])$(name).value='';
  $('b-date').value=today();specFields();modeUI();formMsg(note);message(note);
  await finishWrite();
@@ -389,7 +398,7 @@ $('cat-list').onclick=run(async e=>{const b=e.target.closest('[data-op]');if(!b|
  if(op==='confirm-archive'&&operation.op==='archive')await mutateCat(actions,{action:'archive',version:operation.version},{id:state.id===id?null:state.id,tab:false,ok:'已移除，原实购记录仍可查。'});
  if(op==='confirm-purge'&&operation.op==='purge'&&c.archived){const typed=$('purge-name')?.value||'';if((operation.count||operation.trashed)&&typed!==operation.name)return;await mutateCat(actions,{action:'purge',version:operation.version,count:operation.count,trash_count:operation.trashed,typed_name:typed,confirm:true},{id:state.id===id?null:state.id,tab:true,ok:'已彻底删除“'+c.name+'”及其 '+(operation.count+operation.trashed)+' 笔订单。'});}
 });
-async function boot(){try{await sync(null,{keep:false});templateOptions();message('');}catch(e){message(e.message);}}
+async function boot(){try{await sync(readPrefs().category,{keep:false});templateOptions();message('');}catch(e){message(e.message);}}
 document.addEventListener('visibilitychange',run(async()=>{
  if(document.hidden||state.busy||managerBusy||$('cat-manager').open)return;
  if(bin.open){await loadTrash(trashPage);return;}

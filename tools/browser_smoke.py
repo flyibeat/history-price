@@ -137,6 +137,50 @@ def exercise(app_python,browser_path):
                 loc("trash-close").click();loc("h-cat").select_option(label="卷纸");part("coverage","1 / 1")
                 part("selected-record","回收测试");text("min","8.00")
                 print("PASS trash-only category protection, unarchive, recovery after read failure, empty bin at 320px",flush=True)
+            def view_preferences():
+                # A new browser profile starts with no view choices. Each account has its own choices.
+                command(app_python,env,'manage.py','shell','-c',
+                        "import sys;from django.contrib.auth import get_user_model;u=get_user_model().objects.create_user('qa-prefs');u.set_password(sys.stdin.read());u.save(update_fields=['password'])",stdin=phrase)
+                memctx=browser.new_context(viewport={'width':375,'height':812})
+                try:
+                    mp=memctx.new_page();mp.set_default_timeout(7000);mp.on('pageerror',lambda e:errors.append(str(e)))
+                    def mloc(id):return mp.locator('#'+id)
+                    def signin(name,password):
+                        mp.locator('[name=username]').fill(name);mp.locator('[name=password]').fill(password)
+                        mp.get_by_role('button',name='登录',exact=True).click();mp.wait_for_url(origin+'/')
+                        expect(mloc('h-cat').locator('option')).to_have_count(4)
+                    def remembered(label,unit,quote,entry=''):
+                        expect(mloc('h-unit')).to_have_value(unit);expect(mloc('q-unit')).to_have_value(quote)
+                        if entry:expect(mloc('e-unit')).to_have_value(entry)
+                        assert mloc('h-cat').evaluate("e=>e.selectedOptions[0].textContent")==label
+                    def entry_tab():
+                        mp.get_by_role('navigation').get_by_role('button',name='记一笔／试算',exact=True).click()
+                    mp.goto(origin+'/');signin('qa-owner',phrase)
+                    remembered('抽纸','sheet','sheet')  # no saved choice yet: packaging default
+                    mloc('h-cat').select_option(label='洗衣液');expect(mloc('h-unit')).to_have_value('kilo')
+                    mloc('h-unit').select_option('liter');expect(mloc('min-unit')).to_have_text('元/升')
+                    entry_tab();mloc('q-unit').select_option('ml');expect(mloc('e-unit')).to_have_value('kilo')
+                    mloc('e-unit').select_option('jin');mloc('e-quantity').fill('2')
+                    mp.reload();remembered('洗衣液','liter','ml','jin');expect(mloc('e-quantity')).to_have_value('')
+                    mloc('h-cat').select_option(label='柔顺剂');expect(mloc('h-unit')).to_have_value('liter')
+                    mloc('h-unit').select_option('ml');entry_tab();mloc('q-unit').select_option('liter')
+                    expect(mloc('e-unit')).to_have_value('liter')  # this category has no saved entry unit yet
+                    mloc('e-unit').select_option('gram');expect(mloc('measure')).to_have_value('mL')
+                    mp.reload();remembered('柔顺剂','ml','liter','gram')
+                    mloc('h-cat').select_option(label='洗衣液');remembered('洗衣液','liter','ml','jin')
+                    mloc('h-cat').select_option(label='抽纸');remembered('抽纸','sheet','sheet','sheet')
+                    mp.get_by_role('button',name='退出',exact=True).click();expect(mp.get_by_role('button',name='登录',exact=True)).to_be_visible()
+                    signin('qa-prefs',phrase);remembered('抽纸','sheet','sheet','sheet')
+                    entry_tab();mloc('e-unit').select_option('hundred')
+                    mp.get_by_role('button',name='退出',exact=True).click();signin('qa-owner',phrase)
+                    remembered('抽纸','sheet','sheet','sheet');mloc('h-cat').select_option(label='洗衣液');remembered('洗衣液','liter','ml','jin')
+                    mp.get_by_role('button',name='退出',exact=True).click();signin('qa-prefs',phrase)
+                    remembered('抽纸','sheet','sheet','hundred');mloc('h-cat').select_option(label='洗衣液');remembered('洗衣液','kilo','kilo','kilo')
+                    entry_tab();mloc('e-unit').select_option('hundred')  # a manual override is remembered, even for a liquid
+                    mloc('measure').select_option('g');entry_tab();expect(mloc('e-unit')).to_have_value('gram')
+                    mloc('e-unit').select_option('jin');mloc('measure').select_option('kg');expect(mloc('e-unit')).to_have_value('kilo')  # packaging sync replaces the manual choice
+                    print('PASS browser remembers category, comparison, trial display and entry units per account',flush=True)
+                finally:memctx.close()
             def trash_flow():
                 def bin_order():
                     return loc("trash-list").locator("li").filter(has_text="临时编辑单")
@@ -312,11 +356,11 @@ def exercise(app_python,browser_path):
                     loc('e-unit').select_option('liter');expect(loc('measure')).to_have_value('kg')
                     loc('e-quantity').fill('3')
                     loc('e-cat').select_option(label='抽纸');expect(loc('measure')).to_have_count(0)
-                    expect(loc('e-unit')).to_have_value('sheet');expect(loc('e-quantity')).to_have_value('')
+                    expect(loc('e-unit')).to_have_value('hundred');expect(loc('e-quantity')).to_have_value('')
                     loc('e-cat').select_option(label='柔顺剂');expect(loc('e-unit')).to_have_value('liter')
                     loc('e-cat').select_option(label='洗衣液')
-                    expect(loc('e-unit')).to_have_value('kilo')
-                    print('PASS packaging unit sync, manual pricing override, quantity clearing and category defaults',flush=True)
+                    expect(loc('e-unit')).to_have_value('liter');expect(loc('h-unit')).to_have_value('kilo')
+                    print('PASS packaging unit sync, manual pricing override, quantity clearing and remembered category units',flush=True)
                     tab('记一笔／试算');loc('amount').fill('33');loc('e-unit').select_option('kilo');loc('e-quantity').fill('3')
                     loc('bottles').fill('2');loc('per-bottle').fill('1.5');loc('measure').select_option('kg')
                     text('q-price','11.00');paid('标重店');text('min','11.00')
@@ -342,8 +386,12 @@ def exercise(app_python,browser_path):
                         assert db.execute('select count(*) from book_purchase where unit=?',('liter',)).fetchone()[0]==1
                     print('PASS mixed-unit estimate, same-scope filters, CSV and complete backup/restore',flush=True)
                 with server(app_python,env):
-                    page.reload();part('coverage','1 / 4');loc('h-unit').select_option('hundred');text('min','1.00')
-                    loc('h-cat').select_option(label='洗衣液');expect(page.locator('#chart .point')).to_have_count(2);text('min','10.00')
+                    page.reload()
+                    assert loc('h-cat').evaluate("e=>e.selectedOptions[0].textContent")=='洗衣液'
+                    expect(loc('h-unit')).to_have_value('jin');part('coverage','2 / 2');part('min-label','估算');text('min','5.00')
+                    loc('h-cat').select_option(label='抽纸');expect(loc('h-unit')).to_have_value('hundred');part('coverage','1 / 4');text('min','1.00')
+                    loc('h-cat').select_option(label='洗衣液');expect(loc('h-unit')).to_have_value('jin');text('min','5.00')
+                    loc('h-unit').select_option('liter');expect(page.locator('#chart .point')).to_have_count(2);text('min','10.00')
                     tablet=browser.new_context(viewport={'width':768,'height':900});second=tablet.new_page();login(second)
                     second.locator('#h-cat').select_option(label='洗衣液');expect(second.locator('#min')).to_have_text('10.00')
                     tablet.close();print('PASS service restart and second signed-in device',flush=True)
@@ -388,6 +436,7 @@ def exercise(app_python,browser_path):
                     stability()
                     paged_history_and_security()
                     trash_only_category()
+                    view_preferences()
                     page.get_by_role('button',name='退出',exact=True).click()
                     expect(page.get_by_role('button',name='登录',exact=True)).to_be_visible()
                     assert not errors,errors
