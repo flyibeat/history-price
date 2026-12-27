@@ -6,6 +6,7 @@ from django.contrib.auth import get_user_model
 from django.test import TestCase,Client
 from book.models import Category,Purchase
 from book import service
+from pricebook import __version__
 
 
 class LedgerAPI(TestCase):
@@ -21,6 +22,8 @@ class LedgerAPI(TestCase):
     def mut(self,key,action,**kwargs):
         c=Category.objects.get(pk=key);return self.post(f'/api/category/{key}/',{'action':action,'version':c.version,**kwargs})
     def hist(self,query=''):return self.client.get(f'/api/history/{self.k}/'+query).json()
+    def test_home_shows_current_version(self):
+        self.assertContains(self.client.get('/'), f'个人日用品比价<span class="app-version">v{__version__}</span>')
     def test_new_book_is_empty_and_persistent(self):
         self.assertEqual([c['name'] for c in self.categories],['抽纸','卷纸','洗衣液','柔顺剂']);self.assertFalse(Purchase.objects.exists());self.buy();self.client.logout();self.client.force_login(self.a);self.assertEqual(self.hist()['total'],1)
     def test_quotes_never_write(self):

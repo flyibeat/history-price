@@ -33,9 +33,70 @@ async function api(url, data){
 const run=fn=>(...args)=>Promise.resolve().then(()=>fn(...args)).catch(e=>message(e.message));
 function endpoint(base,unit=state.unit){const q=new URLSearchParams({unit});for(const [k,v] of Object.entries(state.filters))if(v)q.set(k,v);return base+'?'+q;}
 function navigate(v,focus=true){document.body.dataset.view=v;document.querySelectorAll('.mobile-nav button').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.view===v)));if(focus&&matchMedia('(max-width:899px)').matches){scrollTo(0,0);$(v==='history'?'hist-title':'entry-title').focus({preventScroll:true});}}
+const pinyin=new Intl.Collator('zh-CN-u-co-pinyin',{numeric:true});
+// Keep native selection semantics where the browser can size the option popup.
+const customSelect=CSS.supports('(appearance:base-select) and selector(::picker(select))');
+function categoryPicker(select){
+ const fallback=customSelect?null:installCategoryMenu(select);
+ return (pairs,value)=>{
+  options(select,pairs,value);
+  select.title=select.selectedOptions[0]?.label||'';
+  if(fallback)fallback();
+  else select.insertAdjacentHTML('afterbegin','<button type="button"><selectedcontent></selectedcontent></button>');
+ };
+}
+
+// If the system picker cannot be sized, open a bounded menu for long lists only.
+function installCategoryMenu(select){
+ const field=select.parentElement,trigger=document.createElement('button'),list=document.createElement('div');
+ trigger.type='button';trigger.id=select.id+'-trigger';trigger.className='category-trigger';trigger.hidden=true;
+ trigger.append(document.createElement('span'));
+ list.id=select.id+'-list';list.className='category-menu';list.setAttribute('role','group');list.setAttribute('aria-label','品类');
+ trigger.setAttribute('aria-controls',list.id);
+ function close(){list.hidden=true;trigger.setAttribute('aria-expanded','false');}
+ function open(){
+  list.replaceChildren(...Array.from(select.options,option=>{
+   const item=document.createElement('button');item.type='button';item.textContent=item.title=option.label;
+   item.setAttribute('aria-pressed',String(option.selected));
+   item.onclick=()=>{
+    close();trigger.focus();if(option.selected)return;
+    select.value=option.value;select.dispatchEvent(new Event('change',{bubbles:true}));
+   };
+   return item;
+  }));
+  list.hidden=false;trigger.setAttribute('aria-expanded','true');
+  // Cards clip their borders. Scroll the list into view instead of opening above a card.
+  list.scrollIntoView({block:'nearest'});
+  list.children[Math.max(0,select.selectedIndex)].focus();
+ }
+ trigger.onclick=()=>list.hidden?open():close();
+ field.addEventListener('keydown',e=>{
+  if(trigger.hidden)return;
+  if(list.hidden){if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();open();}return;}
+  if(e.key==='Escape'||e.key==='Tab'){close();trigger.focus();return;}
+  const next={ArrowDown:e.target.nextElementSibling,ArrowUp:e.target.previousElementSibling,Home:list.firstChild,End:list.lastChild};
+  if(Object.hasOwn(next,e.key)){e.preventDefault();next[e.key]?.focus();}
+ });
+ const dismiss=e=>{if(!list.hidden&&!field.contains(e.target))close();};
+ document.addEventListener('pointerdown',dismiss);document.addEventListener('focusin',dismiss);
+ close();field.append(trigger,list);
+ return ()=>{
+  close();
+  select.hidden=select.options.length>6;trigger.hidden=!select.hidden;
+  field.querySelector('label').htmlFor=select.hidden?trigger.id:select.id;
+  trigger.firstChild.textContent=trigger.title=select.title;
+ };
+}
+const historyCategories=categoryPicker($('h-cat')),entryCategories=categoryPicker($('e-cat'));
+
 function selectors(){
- const c=cat(), choices=active().map(x=>[x.id,x.name]),browse=choices.slice();if(c?.archived)browse.push([c.id,c.name+'（已移除）']);
- options($('h-cat'),browse,c?.id);options($('e-cat'),choices,editable()?c.id:'');const u=(c?.units||[]).map(k=>[k,meta.units[k].label]);options($('h-unit'),u,state.unit);options($('e-unit'),u,state.entryUnit);options($('q-unit'),u,quoteUnit());
+ // Sort menu copies only: the initial category and saved choices are independent of display order.
+ const c=cat(), menu=meta.categories.filter(x=>!x.archived||x.id===state.id).sort((a,b)=>pinyin.compare(a.name,b.name));
+ const browse=menu.map(x=>[x.id,x.archived?x.name+'（已移除）':x.name]);
+ const choices=menu.filter(x=>!x.archived).map(x=>[x.id,x.name]);
+ historyCategories(browse,c?.id);
+ entryCategories(choices,editable()?c.id:'');
+ const u=(c?.units||[]).map(k=>[k,meta.units[k].label]);options($('h-unit'),u,state.unit);options($('e-unit'),u,state.entryUnit);options($('q-unit'),u,quoteUnit());
  $('h-empty').hidden=!!c;$('h-panel').hidden=!c;$('e-panel').hidden=!editable();$('e-empty').hidden=editable();$('archive-note').hidden=!c?.archived;$('archive-note').textContent=c?.archived?'已移除 · '+c.name+'。仅可查历史，恢复后可继续录入。':'';
  if(!editable()){$('entry-badge').textContent=c?'只读':'暂无品类';$('e-empty-title').textContent=c?'已移除品类不能录入':'暂无可用品类';$('e-empty-note').textContent='可以新增或恢复品类，再继续试算和记实购。';$('return-active').hidden=!active().length;}
  const mixed=['gram','kilo','jin','liter','ml'].includes(state.unit);$('liquid-rule').hidden=!mixed;$('liquid-rule').textContent=mixed?'重量与容量按 '+meta.liquid_rule+' 近似换算；其他单位仅在有订单换算依据时参与比价。':'';
@@ -168,7 +229,7 @@ function specFields(s={}){const c=cat();if(!c)return;let out='',hint='';
  $('specs').innerHTML=out;if($('measure'))$('measure').value=s.measure||c.measure;$('spec-hint').textContent=hint;
 }
 function specInput(){const c=cat(),v=id=>$(id).value.trim();if(c.template==='piece')return{pieces:v('pieces')};if(c.template==='paper')return{packs:v('packs'),sheets:v('sheets'),grams:v('paper-g')};if(c.template==='weight')return{grams:v('roll-g'),count:v('roll-count')};return{bottles:v('bottles'),per:v('per-bottle'),measure:v('measure')};}
-function modeUI(){const paid=state.mode==='paid';$('trial-mode').setAttribute('aria-pressed',String(!paid));$('paid-mode').setAttribute('aria-pressed',String(paid));$('paid-fields').hidden=!paid;$('editing').hidden=!state.edit;$('e-cat').disabled=!!state.edit;$('entry-badge').textContent=state.edit?'修改原单':paid?'实购录入':'不记账';$('mode-note').textContent=paid?'填本商品分摊优惠、运费后的实付总额。':'修改即试算；不保存，也不会改变最低价和曲线。';$('amount-label').textContent=paid?'最终实付（元）':'到手总价（元）';$('go').textContent=state.edit?'保存修改':paid?'保存这笔实购':'用这份报价记实购';$('go').className=paid?'action':'action secondary';}
+function modeUI(){const paid=state.mode==='paid';$('trial-mode').setAttribute('aria-pressed',String(!paid));$('paid-mode').setAttribute('aria-pressed',String(paid));$('paid-fields').hidden=!paid;$('editing').hidden=!state.edit;$('e-cat').disabled=!!state.edit;if(!customSelect)$('e-cat-trigger').disabled=!!state.edit;$('entry-badge').textContent=state.edit?'修改原单':paid?'实购录入':'不记账';$('mode-note').textContent=paid?'填本商品分摊优惠、运费后的实付总额。':'修改即试算；不保存，也不会改变最低价和曲线。';$('amount-label').textContent=paid?'最终实付（元）':'到手总价（元）';$('go').textContent=state.edit?'保存修改':paid?'保存这笔实购':'用这份报价记实购';$('go').className=paid?'action':'action secondary';}
 function scheduleQuote(){
  clearQuote();if(!editable()||!state.hist||state.busy)return;const seq=quoteSeq;
  $('quote-tag').textContent=state.mode==='paid'?'保存后才入历史':'不入历史';

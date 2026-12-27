@@ -12,6 +12,7 @@ from django.shortcuts import get_object_or_404, render
 from django.views.decorators.csrf import ensure_csrf_cookie
 from django.views.decorators.http import require_GET
 from django.utils import timezone
+from pricebook import __version__
 from pricebook.paths import BASE
 from .models import Category, Purchase
 from . import accounts, pricing as pr, service
@@ -86,6 +87,8 @@ class SignIn(LoginView):
         accounts.count_failure(self.notice_key,86400)
         if peer==8 or total==20:
             accounts.logger.warning("登录失败次数达到限制，已暂时限制重试。")
+        if self.request.headers.get('Accept') == 'application/json':
+            return JsonResponse({'ok': False}, status=400)
         return super().form_invalid(form)
 
     def form_valid(self,form):
@@ -96,18 +99,21 @@ class SignIn(LoginView):
             self.request.session["login_failures"]=failures
         else:
             self.request.session.pop("login_failures",None)
+        if self.request.headers.get('Accept') == 'application/json':
+            return JsonResponse({'username': form.get_user().get_username(), 'next': response.url})
         return response
 
 
 @require_GET
 @login_required
 @ensure_csrf_cookie
-def home(request):return render(request,'index.html')
+def home(request):
+    return render(request, 'index.html', {'app_version': __version__})
 
 
 @require_GET
 def asset(request,name):
-    types={'site.css':'text/css; charset=utf-8','app.js':'text/javascript; charset=utf-8'}
+    types={'site.css':'text/css; charset=utf-8','app.js':'text/javascript; charset=utf-8','login.js':'text/javascript; charset=utf-8'}
     if name not in types:raise Http404
     response=FileResponse((BASE/'assets'/name).open('rb'),content_type=types[name])
     response['Cache-Control']='no-cache'

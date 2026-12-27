@@ -78,6 +78,32 @@ class AccountSafety(TestCase):
         self.member.refresh_from_db()
         self.assertTrue(self.member.check_password(new))
 
+    def test_login_preferences_require_success_and_use_the_normal_session(self):
+        browser = Client(HTTP_ACCEPT="application/json")
+        form = {"username": " reader ", "password": self.phrase, "next": "/account/"}
+        denied = browser.post("/login/", dict(form, password=""))
+        self.assertEqual(denied.status_code, 400)
+        self.assertEqual(denied.json(), {"ok": False})
+        self.assertEqual(browser.get("/api/state/").status_code, 401)
+        success = browser.post("/login/", form)
+        self.assertEqual(success.json(), {"username": "reader", "next": "/account/"})
+        self.assertIn("no-store", success["Cache-Control"])
+        self.assertContains(browser.get("/"), "1 次登录失败")
+        browser.post("/logout/")
+        self.assertEqual(browser.get("/api/state/").status_code, 401)
+        redirected = browser.post("/login/", dict(form, next="https://example.invalid/"))
+        self.assertEqual(redirected.json()["next"], "/")
+
+    def test_login_preferences_keep_csrf_and_throttling(self):
+        form = {"username": "reader", "password": self.phrase}
+        guarded = Client(enforce_csrf_checks=True, HTTP_ACCEPT="application/json")
+        self.assertEqual(guarded.post("/login/", form).status_code, 403)
+        account = login_keys(RequestFactory().post("/login/", form))[1]
+        cache.set(account, 20, 300)
+        limited = Client(HTTP_ACCEPT="application/json").post("/login/", form)
+        self.assertEqual(limited.status_code, 429)
+        self.assertEqual(limited["Retry-After"], "300")
+
     def test_normalized_login_failure_notice_and_limits(self):
         req = RequestFactory().post("/login/", {"username":"reader"})
         source, account, notice = login_keys(req)

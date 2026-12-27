@@ -78,14 +78,105 @@ def exercise(app_python,browser_path):
                 with page.expect_response(lambda r:'/api/buy/' in r.url and r.request.method=='POST') as done:loc('go').click()
                 assert done.value.status in (200,201),done.value.status
                 expect(loc('history')).to_be_visible()
+            def login_memory():
+                # Stub only the password manager in an isolated profile; never persist test credentials.
+                profile=browser.new_context(viewport={"width":320,"height":720})
+                try:
+                    pg=profile.new_page();pg.set_default_timeout(7000)
+                    pg.on("pageerror",lambda e:errors.append(str(e)))
+                    requests=[]
+                    pg.expose_function("saveRequested",lambda ok:requests.append(ok))
+                    pg.add_init_script("""
+                        if (window.PasswordCredential && navigator.credentials) {
+                            navigator.credentials.store=async c=>{
+                                await window.saveRequested(c instanceof PasswordCredential && c.id === "qa-reader");
+                                throw new DOMException("Declined by test profile", "NotAllowedError");
+                            };
+                        }
+                    """)
+                    pg.goto(origin+"/login/?next=/account/")
+                    name=pg.locator("[name=username]");password_field=pg.locator("[name=password]")
+                    remember=pg.locator("#remember-account");save=pg.locator("#remember-password")
+                    submit=pg.get_by_role("button",name="登录",exact=True)
+                    expect(remember).to_be_visible();expect(remember).not_to_be_checked();expect(save).not_to_be_checked()
+                    assert pg.evaluate("document.documentElement.scrollWidth<=innerWidth")
+                    supported=save.is_enabled()
+                    if supported:
+                        save.check();expect(remember).to_be_checked()
+                    else:remember.check()
+                    name.fill(user);password_field.fill(secrets.token_urlsafe(24));submit.click()
+                    expect(pg.get_by_role("alert")).to_be_visible();expect(password_field).to_have_value("")
+                    assert not requests and pg.evaluate("localStorage.getItem('pricebook:login-name')") is None
+                    password_field.fill(phrase);submit.click();pg.wait_for_url(origin+"/account/")
+                    assert requests==([True] if supported else [])
+                    assert pg.evaluate("Object.entries(localStorage)")==[["pricebook:login-name",user]]
+                    assert pg.evaluate("sessionStorage.length")==0
+                    pg.goto(origin+"/");pg.get_by_role("button",name="退出",exact=True).click()
+                    pg.wait_for_url(origin+"/login/");pg.reload()
+                    expect(name).to_have_value(user);expect(remember).to_be_checked();expect(save).not_to_be_checked()
+                    expect(password_field).to_have_value("")
+                    if supported:save.check()
+                    remember.uncheck();expect(save).not_to_be_checked();pg.reload();expect(name).to_have_value("")
+                    pg.add_init_script("Object.defineProperty(window,'PasswordCredential',{value:undefined})")
+                    pg.reload();expect(save).to_be_disabled();remember.check()
+                    name.fill(user);password_field.fill(phrase);submit.click();pg.wait_for_url(origin+"/")
+                    assert requests==([True] if supported else [])
+                    pg.get_by_role("button",name="退出",exact=True).click();expect(name).to_have_value(user)
+                    print("PASS account opt-in, clear, failed login, logout, next, manager fallback; store request tested:",supported,flush=True)
+                finally:profile.close()
+            def check_desktop_panels():
+                heights=page.evaluate("""() => [...document.querySelectorAll('.workbench > .screen')].map(s => {
+                    const panel = s.getBoundingClientRect(), footer = s.querySelector('.notefoot').getBoundingClientRect();
+                    return [panel.top, panel.bottom, footer.top, footer.bottom];
+                })""")
+                left,right=heights
+                assert left[1]>left[0] and all(abs(a-b)<1 for a,b in zip(left,right)),heights
+            def check_category_menus():
+                page.set_viewport_size({'width':1280,'height':850})
+                loc('manage-cats').click()
+                for name in ('牙膏','洗衣液','保鲜膜','洗洁精'):
+                    loc('cat-name').fill(name)
+                    loc('cat-add').get_by_role('button',name='添加品类').click()
+                    part('mgr-status',f'已添加“{name}”')
+                loc('mgr-close').click()
+                names=['保鲜膜','抽纸','厨房用湿巾','卷纸','柔顺剂','洗洁精','洗衣液','牙膏']
+                def check_menus():
+                    for picker,key in [('h-cat','End'),('e-cat','Home')]:
+                        select=loc(picker)
+                        expect(select.locator('option')).to_have_text(names)
+                        if select.is_visible():
+                            select.click()
+                            sizes=select.evaluate("""s=>{const p=getComputedStyle(s,'::picker(select)');
+                                return [parseFloat(p.height)-parseFloat(p.borderTopWidth)-parseFloat(p.borderBottomWidth),
+                                        s.options[0].getBoundingClientRect().height,p.overflowY]}""")
+                        else:
+                            loc(picker+'-trigger').click()
+                            assert loc(picker+'-list').evaluate('''s=>{
+                                const r=s.getBoundingClientRect(), x=r.left+r.width/2;
+                                return [r.top+3,r.bottom-3].every(y=>s.contains(document.elementFromPoint(x,y)));
+                            }'''),picker
+                            sizes=loc(picker+'-list').evaluate("s=>[s.clientHeight,s.firstChild.offsetHeight,getComputedStyle(s).overflowY]")
+                        height,row,overflow=sizes
+                        assert row>0 and abs(height-6*row)<1 and overflow=='auto',sizes
+                        page.keyboard.press(key);page.keyboard.press('Enter')
+                        for other in ('h-cat','e-cat'):
+                            expect(loc(other).locator('option:checked')).to_have_text(names[-1 if key=='End' else 0])
+                check_menus()
+                # Exercise the fallback path even on Chromium builds with customizable select.
+                page.add_init_script("const supports=CSS.supports.bind(CSS); CSS.supports=(...a)=>!a[0].includes('base-select')&&supports(...a)")
+                page.reload();expect(loc('h-cat-trigger')).to_have_text('保鲜膜')
+                page.set_viewport_size({'width':900,'height':570})
+                check_menus()
+                print('PASS pinyin-sorted category menus, six visible rows, keyboard, sync and reload',flush=True)
             def check_pricing_layout():
                 for mode in ('trial-mode','paid-mode'):
                     loc(mode).click()
                     loc('amount').press('Tab');expect(loc('e-unit')).to_be_focused()
                     loc('e-unit').press('Tab');expect(loc('e-quantity')).to_be_focused()
                     loc('e-quantity').press('Tab');expect(loc('packs')).to_be_focused()
-                    for width in (320,375,768,1280):
+                    for width in (320,375,768,900,1280):
                         page.set_viewport_size({'width':width,'height':850})
+                        if width>=900:check_desktop_panels()
                         pos=page.evaluate("""() => {
                             const box = id => document.getElementById(id).getBoundingClientRect();
                             const unit = box('e-unit'), qty = box('e-quantity');
@@ -217,6 +308,8 @@ def exercise(app_python,browser_path):
                         "c.version+=1; c.save(update_fields=['version'])",stdin=phrase)
                 page.reload();loc("h-cat").select_option(label="厨房用湿巾");part("coverage","55 / 55")
                 loc("list-label").click();expect(loc("orders").locator("li")).to_have_count(50)
+                check_desktop_panels()
+                assert loc('orders').evaluate('el=>el.scrollHeight>el.clientHeight && getComputedStyle(el).overflowY==="auto"')
                 with page.expect_response(lambda r:"record=" in r.url) as read:
                     page.locator("#chart .point").first.focus();page.keyboard.press("Enter")
                 assert read.value.status==200
@@ -291,8 +384,10 @@ def exercise(app_python,browser_path):
                 print('PASS committed writes retry reads only, invalid filters, quantity reset, second device and overlapping points',flush=True)
             try:
                 with server(app_python,env):
+                    login_memory()
                     login(page);part('coverage','0 / 0')
-                    assert loc('h-cat').locator('option').all_text_contents()==['抽纸','卷纸','洗衣液','柔顺剂']
+                    for picker in ('h-cat','e-cat'):
+                        assert loc(picker).locator('option').all_text_contents()==['抽纸','卷纸','柔顺剂','洗衣液']
                     expect(loc('h-unit')).to_have_value('sheet');text('min-unit','元/抽')
                     loc('h-unit').select_option('hundred')
                     tab('记一笔／试算');expect(loc('e-unit').locator('option')).to_have_count(11)
@@ -437,6 +532,7 @@ def exercise(app_python,browser_path):
                     paged_history_and_security()
                     trash_only_category()
                     view_preferences()
+                    check_category_menus()
                     page.get_by_role('button',name='退出',exact=True).click()
                     expect(page.get_by_role('button',name='登录',exact=True)).to_be_visible()
                     assert not errors,errors
