@@ -1,13 +1,15 @@
-"""Local, create-only SQLite snapshots. Never expose these operations over HTTP."""
+"""Local SQLite snapshots. Never accept a web-supplied path or serve database files."""
 import json
 import os
+import re
 import sqlite3
 from contextlib import closing
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from types import SimpleNamespace
-from uuid import UUID
+from uuid import UUID, uuid4
+from tempfile import TemporaryDirectory
 
 from . import pricing as pr
 
@@ -125,3 +127,49 @@ def snapshot(source,target):
     except BaseException:
         if made:target.unlink(missing_ok=True)
         raise
+
+
+SNAPSHOT_KINDS = {"manual": "手动备份", "before-upgrade": "升级前", "before-password-reset": "重置密码前"}
+SNAPSHOT_NAME = re.compile(r"(manual|before-upgrade|before-password-reset)-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}\.sqlite3")
+
+
+def backup_folder(database):
+    # Neither the database nor the destination is provided by the HTTP client.
+    source = Path(database)
+    if source.name != "ledger.sqlite3" or not source.is_absolute() or source.is_symlink():
+        raise ValueError("不是本实例的本地数据库。")
+    folder = source.parent / "backups"
+    if folder.is_symlink() or folder.resolve() != source.parent.resolve() / "backups":
+        raise ValueError("备份目录不能重定向。")
+    return folder
+
+
+def snapshot_list(database):
+    folder = backup_folder(database)
+    if not folder.exists():
+        return []
+    rows = []
+    for path in folder.iterdir():
+        match = SNAPSHOT_NAME.fullmatch(path.name)
+        if not match or path.is_symlink() or not path.is_file():
+            continue
+        st = path.stat()
+        rows.append(dict(kind=SNAPSHOT_KINDS[match[1]], size=st.st_size,
+                         time=datetime.fromtimestamp(st.st_mtime, timezone.utc)))
+    return sorted(rows, key=lambda row: row["time"], reverse=True)
+
+
+def manual_snapshot(database):
+    folder = backup_folder(database)
+    folder.mkdir(mode=0o700, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    name = f"manual-{stamp}-{uuid4().hex[:8]}.sqlite3"
+    final = folder / name
+    # Only list complete validated snapshots. Publish without ever replacing a previous file.
+    with TemporaryDirectory(dir=folder) as work:
+        staged = snapshot(database, Path(work) / name)
+        if os.name == "nt":
+            staged.rename(final)  # Windows refuses an existing destination.
+        else:
+            os.link(staged, final)
+    return final

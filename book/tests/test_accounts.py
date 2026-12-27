@@ -1,4 +1,5 @@
 import secrets
+from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
@@ -54,6 +55,35 @@ class AccountSafety(TestCase):
         self.assertEqual(guarded.post(self.url, {"action":"disable", "current_password":self.phrase}).status_code, 403)
         self.member.refresh_from_db()
         self.assertTrue(self.member.is_active)
+
+    def test_backup_requires_owner_reauthentication_and_csrf(self):
+        url = "/accounts/backups/"
+        payload = {"action": "create", "current_password": self.phrase}
+        self.assertEqual(Client().get(url).status_code, 302)
+        self.assertEqual(self.peer.get(url).status_code, 403)
+        self.assertEqual(self.peer.post(url, payload).status_code, 403)
+        guarded = Client(enforce_csrf_checks=True)
+        guarded.force_login(self.admin)
+        self.assertEqual(guarded.post(url, payload).status_code, 403)
+        self.assertEqual(self.client.post(url, {"action": "restore"}).status_code, 400)
+        with patch("book.accounts.backup.manual_snapshot") as make:
+            self.assertEqual(self.client.post(url, {"action": "create"}).status_code, 400)
+            cache.set(f"account:verify:{self.admin.pk}", 8, 300)
+            self.assertEqual(self.client.post(url, payload).status_code, 429)
+            make.assert_not_called()
+
+    def test_backup_failure_does_not_expose_paths_or_enable_overwrite(self):
+        url = "/accounts/backups/"
+        payload = {"action": "create", "current_password": self.phrase, "target": "user-path"}
+        with patch("book.accounts.backup.manual_snapshot", side_effect=OSError("private-path")) as make:
+            response = self.client.post(url, payload)
+            self.assertNotContains(response, "private-path", status_code=503)
+            self.assertNotContains(response, self.phrase, status_code=503)
+            self.assertNotIn("user-path", make.call_args.args)
+        with patch("book.accounts.backup.manual_snapshot") as make:
+            self.assertEqual(self.client.post(url, payload).status_code, 302)
+            self.assertEqual(self.client.post(url, payload).status_code, 429)
+            make.assert_called_once()
 
     def test_child_reset_preserves_password_policy_and_revokes_sessions(self):
         for one, two in (("", ""), ("password", "password"), ("123", "123"), ("Az!", "Bz!")):

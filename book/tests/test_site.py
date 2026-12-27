@@ -30,6 +30,42 @@ class LedgerAPI(TestCase):
         self.buy();q=self.post(f'/api/quote/{self.k}/?unit=hundred',{'amount':'17.10','unit':'hundred','quantity':'18','spec':{'packs':24,'sheets':75}});self.assertEqual((q.json()['price'],q.json()['cap']),('0.95','18.00'));self.assertEqual(self.hist()['total'],1);self.buy('17.10',24,75);h=self.hist('?unit=hundred');self.assertEqual((h['comparable'],next(r['price'] for r in h['rows'] if r['id']==h['low'])),(2,'0.95'))
     def test_missing_specs_remain_in_editable_list(self):
         self.buy();h=self.hist('?unit=gram');self.assertEqual((h['total'],h['comparable'],h['low']),(1,0,None));self.assertIsNone(h['rows'][0]['price']);self.assertEqual(h['rows'][0]['amount'],'24.00')
+    def test_scoped_statistics_and_suggestions(self):
+        self.buy("12", quantity="3", product="原包装", date="2025-01-02")
+        self.buy("10", quantity="1", product="新包装", date="2025-01-02")
+        self.buy("1", unit="pack", product="新包装", date="2025-01-03")
+        self.buy("15", quantity="1", product="其他", channel="乙店", date="2025-01-04")
+        h = self.hist("?unit=hundred&channel=示例店")
+        self.assertEqual((h["total"], h["comparable"]), (3, 2))
+        self.assertCountEqual(h["products"], ["原包装", "新包装", "其他"])
+        stats = h["stats"]
+        self.assertEqual([stats[k]["price"] for k in ("average", "latest", "highest")], ["7.00", "10.00", "10.00"])
+        trial = dict(amount="5", unit="hundred", quantity="1", spec={})
+        q = self.post(f"/api/quote/{self.k}/?channel=示例店&unit=hundred", trial).json()
+        self.assertIn("比平均便宜 2.00 元/百抽（28.6%）", q["versus_average"])
+        self.assertIn("比上次购买便宜 5.00 元/百抽（50%）", q["versus_latest"])
+        self.assertEqual(self.hist("?unit=hundred&channel=示例店")["stats"], stats)
+        self.assertIsNone(self.hist("?unit=liter")["stats"])
+        self.assertEqual(self.hist("?unit=hundred")["stats"]["highest"]["price"], "15.00")
+        self.client.force_login(self.b)
+        self.assertEqual(self.client.get(f"/api/history/{self.k}/").status_code, 404)
+
+    def test_statistics_before_rounding_and_zero_reference(self):
+        self.buy("0", quantity="1", date="2025-01-02")
+        trial = dict(amount="2", unit="hundred", quantity="1", spec={})
+        q = self.post(f"/api/quote/{self.k}/?unit=hundred", trial).json()
+        self.assertNotIn("%", q["versus_latest"])
+        self.assertNotIn("%", q["versus_average"])
+        self.buy("1", quantity="3", date="2025-01-03")
+        self.assertEqual(self.hist("?unit=hundred")["stats"]["average"]["price"], "0.17")
+        self.buy("1", quantity="3", unit="liter", date="2025-01-04")
+        h = self.hist("?unit=kilo")
+        self.assertTrue(h["stats"]["average"]["estimated"])
+        self.assertTrue(h["stats"]["latest"]["estimated"])
+        q = self.post(f"/api/quote/{self.k}/?unit=kilo", dict(trial, unit="kilo")).json()
+        self.assertIn("估算", q["versus_average"])
+        self.assertIn("估算", q["versus_latest"])
+
     def test_scope_filters_and_dates(self):
         self.buy();self.buy('18',promo='无活动',channel='另店',product='旅行装',date='2025-12-01');self.assertEqual(self.hist('?from=2025-12-01&to=2025-12-31&product=旅行&channel=另店')['total'],1);self.assertEqual(self.hist('?promo=618')['total'],0);self.assertEqual(self.client.get(f'/api/history/{self.k}/?from=2025-12-01&to=2025-01-01').status_code,400)
     def test_equal_liquid_minimum_prefers_measured_source(self):

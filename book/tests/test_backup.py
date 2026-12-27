@@ -5,7 +5,7 @@ from pathlib import Path
 from django.contrib.auth import get_user_model
 from django.db import connection
 from django.test import TransactionTestCase
-from book.backup import snapshot
+from book.backup import manual_snapshot, snapshot, snapshot_list
 from book.models import Purchase
 from book.service import notebook
 
@@ -22,6 +22,30 @@ class SafeSnapshot(TransactionTestCase):
             original=bak.read_bytes()
             with self.assertRaises(ValueError):snapshot(src,bak)
             self.assertEqual(bak.read_bytes(),original)
+    def test_browser_snapshots_are_valid_new_files_and_only_metadata_is_listed(self):
+        owner = get_user_model().objects.create_user("fixture")
+        notebook(owner)
+        with tempfile.TemporaryDirectory() as root:
+            src = Path(root).resolve() / "ledger.sqlite3"
+            with closing(sqlite3.connect(src)) as target:
+                connection.connection.backup(target)
+            self.assertEqual(snapshot_list(src), [])
+            first = manual_snapshot(src)
+            second = manual_snapshot(src)
+            self.assertNotEqual(first, second)
+            with closing(sqlite3.connect(first)) as check:
+                self.assertEqual(check.execute("SELECT username FROM auth_user").fetchall(), [("fixture",)])
+            (first.parent / "unrelated.sqlite3").touch()
+            (first.parent / "before-upgrade-20250101T122415Z-1234cdef.sqlite3").write_bytes(first.read_bytes())
+            items = snapshot_list(src)
+            self.assertCountEqual([row["kind"] for row in items], ["手动备份", "手动备份", "升级前"])
+            for row in items:
+                self.assertEqual(set(row), {"kind", "time", "size"})
+                self.assertEqual(row["size"], first.stat().st_size)
+            with self.assertRaises(ValueError):
+                manual_snapshot(first)
+            self.assertEqual(len(snapshot_list(src)), 3)
+
     def test_reject_other_database(self):
         with tempfile.TemporaryDirectory() as d:
             src=Path(d)/'other.db';dest=Path(d)/'result.db'

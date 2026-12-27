@@ -1,0 +1,19 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark"><meta name="referrer" content="same-origin"><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Crect width=%2732%27 height=%2732%27 rx=%276%27 fill=%27%23254e96%27/%3E%3Cpath d=%27M9 7h14v19l-3-2-4 2-4-2-3 2zM12 12h8m-8 4h7%27 fill=%27none%27 stroke=%27white%27 stroke-width=%271.6%27/%3E%3C/svg%3E"><link rel="stylesheet" href="/assets/site.css">
+<title>备份管理 · 买价簿</title></head><body>
+<main class="login-shell account-shell backup-page">
+<header class="row-head"><h1>备份管理</h1><a class="quiet-btn export-link" href="{% url 'accounts' %}">账户管理</a></header>
+<p class="sub">在服务器本机创建完整数据库快照，包含所有账户和账本，包括回收站。不会覆盖已有备份。</p>
+{% if created %}<p class="setup-ok" role="status">已创建并校验数据库备份。</p>{% endif %}
+{% if error %}<p class="message error" role="alert">{{ error }}</p>{% endif %}
+<section class="acct-part"><h2>创建手动备份</h2>
+<form method="post" action="{% url 'backups' %}">{% csrf_token %}
+<label class="field">管理员本人密码<input type="password" name="current_password" autocomplete="current-password" required></label>
+<button class="action" name="action" value="create" type="submit">验证密码并创建备份</button></form>
+<p class="hint">备份保存在实例数据目录的 backups 文件夹。请另行保管配置和签名密钥。网页不提供下载、删除或恢复。</p></section>
+{% if copies != None %}<section class="acct-part"><h2>备份记录（{{ copies|length }}）</h2>
+<p class="hint">仅列出程序生成的备份，按北京时间从新到旧排列。</p>
+<ul class="acct-list" id="backup-list">{% for item in copies %}
+<li><div><strong>{{ item.kind }}</strong><span>{{ item.time|date:"Y-m-d H:i:s" }}</span></div><b>{{ item.size|filesizeformat }}</b></li>
+{% empty %}<li class="hint">还没有备份记录。</li>{% endfor %}</ul></section>{% endif %}
+<a href="/" class="quiet-btn export-link">返回账本</a>
+</main><script src="/assets/password.js"></script></body></html>

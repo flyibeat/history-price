@@ -124,6 +124,77 @@ def exercise(app_python,browser_path):
                     pg.get_by_role("button",name="退出",exact=True).click();expect(name).to_have_value(user)
                     print("PASS account opt-in, clear, failed login, logout, next, manager fallback; store request tested:",supported,flush=True)
                 finally:profile.close()
+            def entry_shortcuts():
+                # The separate preferences account has no orders in this disposable instance.
+                p=browser.new_page(viewport={'width':1280,'height':850})
+                try:
+                    p.set_default_timeout(6500);p.on('pageerror',lambda e:errors.append(str(e)))
+                    p.goto(origin+'/login/');p.locator('[name=username]').fill('qa-prefs')
+                    secret_field=p.locator('[name=password]');secret_field.fill(phrase)
+                    p.get_by_role('button',name='显示密码',exact=True).click();expect(secret_field).to_have_attribute('type','text')
+                    p.get_by_role('button',name='隐藏密码',exact=True).click();expect(secret_field).to_have_attribute('type','password')
+                    p.get_by_role('button',name='登录',exact=True).click();p.wait_for_url(origin+'/')
+                    def field(id):return p.locator('#'+id)
+                    expect(field('coverage')).to_contain_text('0 / 0')
+                    for picker,query,name in [('h-cat','XYY','洗衣液'),('e-cat','抽纸','抽纸')]:
+                        field(picker+'-find').click();box=field(picker+'-query');box.fill(query)
+                        expect(field(picker+'-list').locator('button')).to_have_text([name]);box.press('Enter')
+                        for other in ('h-cat','e-cat'):expect(field(other).locator('option:checked')).to_have_text(name)
+                    field('paid-mode').click();field('e-unit').select_option('hundred')
+                    for key,value in [('amount','24'),('e-quantity','24'),('b-name','家用抽纸'),('b-channel','商场'),('b-promo','618'),('packs','24'),('sheets','100'),('b-date','2025-06-18')]:field(key).fill(value)
+                    field('go').click();expect(field('coverage')).to_contain_text('1 / 1')
+                    expect(field('products').locator('option')).to_have_attribute('value','家用抽纸')
+                    field('scope-label').click();field('f-promo').select_option(label='618')
+                    p.clock.set_fixed_time('2026-03-31T12:00:00+08:00')
+                    field('quick-dates').get_by_text('近一个月').click();expect(field('f-from')).to_have_value('2026-02-28')
+                    expect(field('f-to')).to_have_value('2026-03-31');expect(field('coverage')).to_contain_text('0 / 0')
+                    field('quick-dates').get_by_text('全部日期').click();expect(field('f-promo')).to_have_value('618')
+                    expect(field('coverage')).to_contain_text('1 / 1');field('clear-filters').click()
+                    p.get_by_role('button',name='再买一笔').click()
+                    for key,value in [('amount','24.00'),('e-unit','hundred'),('e-quantity','24'),('b-name','家用抽纸'),('b-channel','商场'),('b-promo',''),('packs','24'),('sheets','100'),('b-date','2026-03-31')]:expect(field(key)).to_have_value(value)
+                    expect(field('editing')).to_be_hidden();expect(field('coverage')).to_contain_text('1 / 1')
+                    field('amount').fill('18');p.once('dialog',lambda d:d.dismiss());p.get_by_role('button',name='再买一笔').click()
+                    expect(field('amount')).to_have_value('18');field('go').click();expect(field('coverage')).to_contain_text('2 / 2')
+                    expect(field('orders')).to_contain_text('实付 24.00 元');expect(field('orders')).to_contain_text('实付 18.00 元')
+                    expect(field('stat-count')).to_have_text('2 笔');expect(field('stat-latest')).to_have_text('0.0075')
+                    expect(field('stat-highest')).to_have_text('0.0100');expect(field('stat-average')).to_have_text('0.0088')
+                    p.locator('#chart .point').first.hover()
+                    expect(p.locator('.chart-tip')).to_contain_text('家用抽纸');expect(p.locator('.chart-tip')).to_contain_text('2025-06-18')
+                    expect(p.locator('.chart-tip')).to_contain_text('商场 · 618');expect(p.locator('.chart-tip')).to_contain_text('实付 24.00 元')
+                    field('amount').fill('21');field('e-quantity').fill('24');field('q-unit').select_option('hundred')
+                    expect(field('vs-average')).to_contain_text('持平');expect(field('vs-latest')).to_contain_text('贵 0.13 元/百抽')
+                    expect(field('h-unit')).to_have_value('sheet');expect(field('coverage')).to_contain_text('2 / 2')
+                    field('q-unit').select_option('liter');expect(field('verdict')).to_contain_text('不能换算')
+                    expect(field('vs-average')).to_be_empty();expect(field('vs-latest')).to_be_empty()
+                    field('h-cat').select_option(label='卷纸');expect(field('coverage')).to_contain_text('0 / 0')
+                    expect(field('products').locator('option')).to_have_count(0)
+                    p.set_viewport_size({'width':375,'height':812})
+                    field('list-label').click();field('more-orders').click();expect(field('order-state')).to_contain_text('没有符合条件')
+                    assert not field('order-advanced').evaluate('d=>d.open')
+                    field('order-filter-label').click();field('order-dates').get_by_text('近一个月').click()
+                    expect(field('order-filter-label')).to_contain_text('已选 2 项')
+                    field('order-clear').click();assert not field('order-advanced').evaluate('d=>d.open')
+                    field('o-category').select_option(label='全部品类');lines=field('order-table').locator('tbody');expect(lines).to_have_count(2)
+                    lines.first.locator('.order-toggle').click();expect(lines.first).to_contain_text('24 包 × 100 抽')
+                    for width in (320,375,768,900,1280,375):
+                        p.set_viewport_size({'width':width,'height':812})
+                        assert p.evaluate('document.documentElement.scrollWidth<=innerWidth'),width
+                    lines.first.get_by_role('button',name='再买一笔').click()
+                    expect(field('b-channel')).to_have_value('商场');expect(field('amount')).to_have_value('18.00')
+                    expect(field('b-name')).to_have_value('家用抽纸');expect(field('coverage')).to_contain_text('2 / 2')
+                    field('amount').fill('17');field('go').click();expect(field('coverage')).to_contain_text('3 / 3')
+                    field('more-orders').click();expect(lines).to_have_count(3);lines.first.locator('.order-toggle').click()
+                    lines.first.get_by_role('button',name='编辑此笔').click();expect(field('editing')).to_be_visible()
+                    field('amount').fill('16');field('go').click();expect(field('selected-record')).to_contain_text('实付 16.00 元')
+                    field('more-orders').click();expect(lines).to_have_count(3);lines.first.locator('.order-toggle').click()
+                    lines.first.get_by_role('button',name='删除此笔').click();lines.first.get_by_role('button',name='取消').click()
+                    expect(lines).to_have_count(3);lines.first.get_by_role('button',name='删除此笔').click()
+                    lines.first.get_by_role('button',name='确认移入回收站').click();expect(lines).to_have_count(2)
+                    field('orders-back').click();expect(field('coverage')).to_contain_text('2 / 2')
+                    expect(field('open-trash')).to_contain_text('1');expect(field('orders')).not_to_contain_text('16.00 元')
+                    print('PASS order cards, cross-category repeat, edit in place, cancel and soft delete',flush=True)
+                    print('PASS category search, repeat purchase, product suggestions, date shortcuts and password toggle',flush=True)
+                finally:p.close()
             def check_desktop_panels():
                 heights=page.evaluate("""() => [...document.querySelectorAll('.workbench > .screen')].map(s => {
                     const panel = s.getBoundingClientRect(), footer = s.querySelector('.notefoot').getBoundingClientRect();
@@ -162,6 +233,14 @@ def exercise(app_python,browser_path):
                         for other in ('h-cat','e-cat'):
                             expect(loc(other).locator('option:checked')).to_have_text(names[-1 if key=='End' else 0])
                 check_menus()
+                loc('manage-cats').click();page.get_by_role('button',name='置顶：牙膏',exact=True).click()
+                part('mgr-status','已置顶');loc('mgr-close').click();page.reload()
+                for picker in ('h-cat','e-cat'):
+                    expect(loc(picker).locator('option').first).to_have_text('牙膏')
+                    expect(loc(picker).locator('option:checked')).to_have_text('保鲜膜')
+                loc('manage-cats').click();page.get_by_role('button',name='取消置顶：牙膏',exact=True).click()
+                part('mgr-status','取消置顶');loc('mgr-close').click()
+                expect(loc('h-cat').locator('option')).to_have_text(names)
                 # Exercise the fallback path even on Chromium builds with customizable select.
                 page.add_init_script("const supports=CSS.supports.bind(CSS); CSS.supports=(...a)=>!a[0].includes('base-select')&&supports(...a)")
                 page.reload();expect(loc('h-cat-trigger')).to_have_text('保鲜膜')
@@ -295,26 +374,116 @@ def exercise(app_python,browser_path):
                 expect(loc("trash")).to_be_hidden();part("open-trash","1");loc("open-trash").click()
                 part("trash-status","共 1 笔");expect(paper).to_have_count(0);loc("trash-close").click()
                 print("PASS mobile recycle bin, original order recovery, cancel and explicit permanent deletion",flush=True)
+            def check_purchase_switch():
+                notices=[]
+                def cancel(dialog):
+                    notices.append(dialog.message);dialog.dismiss()
+                tab('记一笔／试算');loc('paid-mode').click()
+                draft={'amount':'24','e-quantity':'2400','packs':'24','b-channel':'临时渠道','b-name':'未保存的商品'}
+                for field,value in draft.items():loc(field).fill(value)
+                expect(loc('go')).to_be_enabled()
+                for picker,view in [('e-cat','记一笔／试算'),('h-cat','品类历史')]:
+                    tab(view);page.once('dialog',cancel)
+                    loc(picker).select_option(label='洗衣液')
+                    for side in ('e-cat','h-cat'):expect(loc(side).locator('option:checked')).to_have_text('抽纸')
+                    for field,value in draft.items():expect(loc(field)).to_have_value(value)
+                    expect(loc('paid-mode')).to_have_attribute('aria-pressed','true')
+                assert len(notices)==2 and all('尚未保存' in message for message in notices),notices
+                page.once('dialog',lambda d:d.accept());loc('h-cat').select_option(label='洗衣液')
+                expect(loc('h-unit')).to_have_value('kilo');expect(loc('amount')).to_have_value('')
+                tab('记一笔／试算');loc('paid-mode').click()
+                loc('e-cat').select_option(label='抽纸')  # A clean form has no confirmation.
+                expect(loc('e-unit')).to_have_value('sheet');tab('品类历史');part('coverage','0 / 0')
+                print('PASS unsaved purchase survives cancelled switches from both menus; discard and clean switches',flush=True)
+            def check_dense_points():
+                loc('scope-label').click();loc('f-channel').select_option(label='样例')
+                part('coverage','51 / 51')
+                points=page.locator('#chart .point')
+                for width in (1280,375):
+                    page.set_viewport_size({'width':width,'height':850})
+                    loc('chart').evaluate("el=>el.scrollIntoView({block:'center'})")
+                    # Overlapping hit areas: exact center and a nearby tap outside the visible dot.
+                    for index,dy in ((15,0),(29,10)):
+                        point=points.nth(index)
+                        x,y=point.evaluate("""(el,dy)=>{
+                            const p=new DOMPoint(0,dy).matrixTransform(el.getScreenCTM());
+                            return [p.x,p.y];
+                        }""",dy)
+                        page.mouse.click(x,y)
+                        expect(point).to_have_attribute('aria-pressed','true')
+                    chosen=loc('selected-record').inner_text();minimum=loc('min').inner_text()
+                    loc('chart-in').click();expect(points).to_have_count(26)
+                    loc('chart-range').press('Home');expect(loc('chart-range')).to_have_value('0')
+                    loc('chart').evaluate("el=>el.scrollIntoView({block:'center'})")
+                    box=loc('chart').bounding_box();x,y=box['x']+.7*box['width'],box['y']+.5*box['height']
+                    page.mouse.move(x,y);page.mouse.down();page.mouse.move(x-.35*box['width'],y,steps=6);page.mouse.up()
+                    assert int(loc('chart-range').input_value())>0
+                    assert loc('selected-record').inner_text()==chosen and loc('min').inner_text()==minimum
+                    if width==375:
+                        # A browser can suppress click immediately after a finger pan. The first tap still selects.
+                        loc('chart-range').press('Home')
+                        session=page.context.new_cdp_session(page)
+                        try:
+                            def touch(event,offset):
+                                coords=[] if event=='touchEnd' else [{'x':round(x-offset),'y':round(y)}]
+                                session.send('Input.dispatchTouchEvent',{'type':event,'touchPoints':coords})
+                            touch('touchStart',0)
+                            for delta in range(20,141,20):touch('touchMove',delta)
+                            touch('touchEnd',0)
+                            assert int(loc('chart-range').input_value())>0
+                            assert loc('selected-record').inner_text()==chosen
+                            target=points.nth(4);box_tap=target.bounding_box()
+                            x=box_tap['x']+box_tap['width']/2;y=box_tap['y']+box_tap['height']/2
+                            touch('touchStart',0);touch('touchEnd',0)
+                            expect(target).to_have_attribute('aria-pressed','true');expect(page.locator('.chart-tip')).to_be_visible()
+                        finally:session.detach()
+                    part('coverage','51 / 51');loc('chart-reset').click();expect(points).to_have_count(51)
+                    expect(loc('chart-range')).to_be_hidden()
+                page.set_viewport_size({'width':1280,'height':850})
+                loc('clear-filters').click();part('coverage','55 / 55');loc('scope-label').click()
+                print('PASS nearest point under overlapping chart targets on desktop and phone widths',flush=True)
             def paged_history_and_security():
                 # All fixtures below live only in the disposable instance created in scratch().
                 command(app_python,env,"manage.py","shell","-c",
-                        "import sys; from django.contrib.auth import get_user_model; from book.models import Category,Purchase; "
+                        "import sys; from datetime import date,timedelta; from django.contrib.auth import get_user_model; from book.models import Category,Purchase; "
                         "get_user_model().objects.create_superuser('qa-owner',None,sys.stdin.read()); "
                         "c=Category.objects.get(name='厨房用湿巾'); "
                         "Purchase.objects.bulk_create([Purchase(category=c,unit='sheet',quantity='100',channel='样例',"
-                        "date='2025-02-01',spec={},cents=400+i) for i in range(51)]); "
+                        "date=date(2025,1,1)+timedelta(weeks=i),spec={},cents=400+i) for i in range(51)]); "
                         "Purchase.objects.create(category=c,unit='hundred',quantity='24',channel='迁移旧单',date='2024-01-01',"
                         "spec={'packs':24,'sheets':100},legacy_quantities={'packs':'24','sheets':'2400'},cents=2400); "
                         "c.version+=1; c.save(update_fields=['version'])",stdin=phrase)
                 page.reload();loc("h-cat").select_option(label="厨房用湿巾");part("coverage","55 / 55")
-                loc("list-label").click();expect(loc("orders").locator("li")).to_have_count(50)
+                check_dense_points()
+                loc("list-label").click();expect(loc("orders").locator("li")).to_have_count(3)
                 check_desktop_panels()
-                assert loc('orders').evaluate('el=>el.scrollHeight>el.clientHeight && getComputedStyle(el).overflowY==="auto"')
+                assert loc('orders').evaluate('el=>el.scrollHeight<=el.clientHeight')
                 with page.expect_response(lambda r:"record=" in r.url) as read:
                     page.locator("#chart .point").first.focus();page.keyboard.press("Enter")
                 assert read.value.status==200
-                part("selected-record","迁移旧单");loc("more-orders").click()
-                expect(loc("orders").locator("li")).to_have_count(55);expect(loc("more-orders")).to_be_hidden()
+                part('selected-record','迁移旧单')
+                loc('amount').fill('18');loc('e-quantity').fill('24');expect(loc('go')).to_be_enabled()
+                loc('more-orders').scroll_into_view_if_needed();offset=page.evaluate('window.scrollY')
+                loc('more-orders').click();lines=loc('order-table').locator('tbody')
+                expect(lines).to_have_count(20);part('order-total','55 笔')
+                expect(loc('o-category').locator('option:checked')).to_have_text('厨房用湿巾')
+                loc('order-next').click();expect(loc('o-page')).to_have_value('2');expect(lines).to_have_count(20)
+                loc('o-size').select_option('50');expect(lines).to_have_count(50)
+                loc('o-size').select_option('100');expect(lines).to_have_count(55)
+                loc('o-sort').select_option('date');expect(lines.first).to_contain_text('迁移旧单')
+                lines.first.locator('.order-toggle').click();expect(lines.first).to_contain_text('24 包 × 100 抽')
+                loc('o-channel').select_option(label='样例');expect(lines).to_have_count(51)
+                loc('o-product').fill('找不到');expect(loc('order-state')).to_contain_text('没有符合条件')
+                loc('order-clear').click();expect(lines).to_have_count(55)
+                loc('o-unit').select_option('pack');loc('o-sort').select_option('price')
+                expect(lines.first.locator('.ord-rate')).to_contain_text('1.00');expect(lines.last).to_contain_text('不可比')
+                loc('o-category').select_option(label='全部品类');expect(lines).not_to_have_count(55)
+                expect(loc('order-total')).not_to_be_empty();assert lines.count()>55
+                page.go_back();expect(loc('more-orders')).to_be_visible();expect(loc('amount')).to_have_value('18')
+                expect(loc('e-quantity')).to_have_value('24');part('selected-record','迁移旧单')
+                assert abs(page.evaluate('window.scrollY')-offset)<2
+                expect(loc('orders').locator('li')).to_have_count(3)
+                print('PASS newest-three preview, account-wide orders, exact price sort, paging and native Back',flush=True)
                 loc("h-unit").select_option("pack");text("min","1.00");part("coverage","1 / 55")
                 page.get_by_role("button",name="编辑此笔").click();loc("amount").fill("21.60");text("q-price","0.90")
                 loc("e-quantity").fill("21");text("q-price","—");part("verdict","不能换算");loc("cancel-edit").click()
@@ -324,7 +493,15 @@ def exercise(app_python,browser_path):
                     admin.locator("[name=username]").fill("qa-owner");admin.locator("[name=password]").fill(phrase)
                     admin.get_by_role("button",name="登录",exact=True).click();admin.wait_for_url(origin+"/")
                     assert admin.evaluate("document.documentElement.scrollWidth<=innerWidth")
-                    admin.get_by_role("link",name="账户管理").click();admin.get_by_role("link",name="管理子账户").click()
+                    admin.get_by_role('link',name='账户管理').click();admin.get_by_role('link',name='备份管理').click()
+                    assert admin.evaluate('document.documentElement.scrollWidth<=innerWidth')
+                    admin.locator('[name=current_password]').fill(phrase)
+                    admin.get_by_role('button',name='验证密码并创建备份').click()
+                    expect(admin.get_by_role('status')).to_contain_text('已创建并校验')
+                    admin.reload();expect(admin.locator('#backup-list li')).to_have_count(1)
+                    expect(admin.locator('#backup-list')).to_contain_text('手动备份')
+                    assert page.request.get(origin+'/accounts/backups/').status==403
+                    admin.get_by_role('link',name='账户管理').click();admin.get_by_role('link',name='管理子账户').click()
                     admin.locator("[name=current_password]").fill(phrase);admin.locator("summary").click()
                     admin.get_by_role("button",name="确认停用").click();expect(admin.get_by_role("status")).to_contain_text("已停用")
                     admin.locator("[name=current_password]").fill(phrase);admin.get_by_role("button",name="恢复子账户").click()
@@ -370,13 +547,18 @@ def exercise(app_python,browser_path):
                     peer=other.new_page();peer.goto(origin+'/');peer.locator('[name=username]').fill(user);peer.locator('[name=password]').fill(phrase)
                     peer.get_by_role('button',name='登录',exact=True).click();peer.wait_for_url(origin+'/')
                     peer.locator('#h-cat').select_option(label='厨房用湿巾');expect(peer.locator('#min')).to_have_text('0.0050')
-                    for shop in ('乙','丙'):
+                    for name,shop in (('薄款','乙'),('加厚款','丙')):
                         peer.locator('#amount').fill('6');peer.locator('#e-unit').select_option('hundred')
                         peer.locator('#e-quantity').fill('24');peer.locator('#paid-mode').click();peer.locator('#b-channel').fill(shop)
+                        peer.locator('#b-name').fill(name)
                         peer.locator('#go').click();expect(peer.locator('#selected-record')).to_contain_text(shop)
                     loc('amount').fill('9');text('min','0.0025');part('verdict','50%');part('breakeven','6.00 元')
                     expect(page.locator('#chart .point')).to_have_count(2);page.locator('#chart .point-count').click()
                     expect(loc('same-orders').locator('option')).to_have_count(2)
+                    expect(loc('same-orders').locator('option').nth(1)).to_contain_text('加厚款')
+                    row=loc('orders').locator('button').filter(has_text='加厚款')
+                    expect(row).to_contain_text('实付 6.00 元 · 24 百抽');expect(row).to_contain_text('0.0025 元/抽')
+                    expect(row).to_contain_text('丙');expect(loc('orders')).to_contain_text('薄款')
                     loc('same-orders').select_option(index=1);part('selected-record','丙')
                     loc('same-orders').select_option(index=0);part('selected-record','乙')
                     assert len(writes)==2,writes
@@ -389,6 +571,7 @@ def exercise(app_python,browser_path):
                     for picker in ('h-cat','e-cat'):
                         assert loc(picker).locator('option').all_text_contents()==['抽纸','卷纸','柔顺剂','洗衣液']
                     expect(loc('h-unit')).to_have_value('sheet');text('min-unit','元/抽')
+                    check_purchase_switch()
                     loc('h-unit').select_option('hundred')
                     tab('记一笔／试算');expect(loc('e-unit').locator('option')).to_have_count(11)
                     expect(loc('e-unit')).to_have_value('sheet')
@@ -398,6 +581,7 @@ def exercise(app_python,browser_path):
                     check_date_layout();paid('纸品示例');text('min','1.00');expect(page.locator('#chart .point')).to_have_count(1)
                     loc('h-unit').select_option('liter');text('min','—');part('coverage','0 / 1')
                     expect(page.locator('#chart .point')).to_have_count(0);part('orders','不参与本单位比价')
+                    part('orders','实付 24.00 元 · 24 百抽')
                     part('selected-record','24 百抽');part('selected-record','24 包 × 100 抽')
                     tab('记一笔／试算');expect(loc('e-unit')).to_have_value('hundred')
                     loc('amount').fill('5');loc('e-unit').select_option('liter');loc('e-quantity').fill('0.5')
@@ -532,6 +716,7 @@ def exercise(app_python,browser_path):
                     paged_history_and_security()
                     trash_only_category()
                     view_preferences()
+                    entry_shortcuts()
                     check_category_menus()
                     page.get_by_role('button',name='退出',exact=True).click()
                     expect(page.get_by_role('button',name='登录',exact=True)).to_be_visible()

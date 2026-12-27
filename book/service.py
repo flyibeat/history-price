@@ -1,6 +1,7 @@
 import hashlib
 import json
 from dataclasses import dataclass
+from fractions import Fraction
 
 from django.core.cache.backends.locmem import LocMemCache
 from django.core.paginator import Paginator
@@ -67,10 +68,25 @@ class Minimum:
     rate: pr.Rate
 
 
-def scope(cat, params):
-    unit=params.get('unit') or pr.default_unit(cat)
-    if unit not in pr.UNITS:raise pr.Invalid('请选择有效的比较单位。')
-    q=cat.purchases.live()
+@dataclass(frozen=True)
+class PriceStats:
+    low: Minimum | None
+    highest: pr.Rate | None
+    average: Fraction | None
+    latest: pr.Rate | None
+    estimates: int
+
+    def prices(self, dp):
+        def format_price(value, estimated):
+            return dict(price=pr.fixed(value, dp), estimated=bool(estimated))
+        if self.latest is None:
+            return None
+        return dict(average=format_price(self.average, self.estimates),
+                    highest=format_price(self.highest.value, self.highest.estimated),
+                    latest=format_price(self.latest.value, self.latest.estimated))
+
+
+def filter_purchases(q, params):
     for k in ('channel','promo','product'):
         if params.get(k):
             v=pr.clean_text(params[k],k,80 if k=='product' else 50)
@@ -80,6 +96,13 @@ def scope(cat, params):
     if start and end and start>end:raise pr.Invalid('起始日期不能晚于截止日期。')
     if start:q=q.filter(date__gte=start)
     if end:q=q.filter(date__lte=end)
+    return q
+
+
+def scope(cat, params):
+    unit=params.get('unit') or pr.default_unit(cat)
+    if unit not in pr.UNITS:raise pr.Invalid('请选择有效的比较单位。')
+    q = filter_purchases(cat.purchases.live(), params)
     context = [cat.book_id, cat.pk, cat.version, unit]
     context.extend(params.get(k) or "" for k in ("channel", "promo", "product", "from", "to"))
     key = hashlib.sha256(json.dumps(context).encode()).hexdigest()
@@ -89,16 +112,26 @@ def scope(cat, params):
 def scan(q, unit, points=None):
     # The ordered query breaks equal-price ties by date then id. Prefer exact labels.
     low = None
+    highest = latest = None
+    total = Fraction(0)
+    comparable = estimates = 0
     count = 0
     tied = set()
     fields = ["pk", "unit", "quantity", "cents", "legacy_quantities"]
     if points is not None:
-        fields.extend(["date", "channel"])
+        fields.extend(["date", "channel", "product", "promo"])
     for pk, source, qty, cents, legacy, *info in q.order_by("date", "pk").values_list(*fields).iterator():
         count += 1
         rate = pr.rate_for(source, qty, cents, unit, legacy)
         if rate is None:
             continue
+        latest = rate  # Last comparable purchase by (date, pk), even on a tie.
+        total += rate.value
+        comparable += 1
+        estimates += int(rate.estimated)
+        if (highest is None or rate.value > highest.value or
+                (rate.value == highest.value and highest.estimated and not rate.estimated)):
+            highest = rate
         if low is None or rate.value < low.rate.value:
             low = Minimum(pk, cents, rate)
             tied.clear()
@@ -107,13 +140,15 @@ def scan(q, unit, points=None):
         if points is not None:
             if rate.value == low.rate.value:
                 tied.add(pk)
-            date, channel = info
+            date, channel, product, promo = info
             points.append(dict(id=pk, date=date.isoformat(), channel=channel, plot=float(rate.value),
+                               product=product, promo=promo, amount=pr.money(cents),
                                price=pr.fixed(rate.value, pr.UNITS[unit][3]), estimated=rate.estimated))
     if points is not None:
         for point in points:
             point["lowest"] = point["id"] in tied
-    return low, count, len(tied)
+    stats = PriceStats(low, highest, total / comparable if comparable else None, latest, estimates)
+    return stats, count, len(tied)
 
 
 def check_revision(cat):
@@ -121,19 +156,19 @@ def check_revision(cat):
         raise StaleHistory("实购记录已更新，请重新加载历史。")
 
 
-def remember(cat, key, low):
+def remember(cat, key, stats):
     check_revision(cat)
     # A later rollback must never publish a summary under a reusable revision.
     if transaction.get_autocommit():
-        _minima.set(key, low, 120)
+        _minima.set(key, stats, 120)
 
 
-def minimum(cat, unit, q, key):
-    low = _minima.get(key, _miss) if transaction.get_autocommit() else _miss
-    if low is _miss:
-        low, _, _ = scan(q, unit)
-        remember(cat, key, low)
-    return low
+def statistics(cat, unit, q, key):
+    stats = _minima.get(key, _miss) if transaction.get_autocommit() else _miss
+    if stats is _miss:
+        stats, _, _ = scan(q, unit)
+        remember(cat, key, stats)
+    return stats
 
 
 def trash(user, params):
@@ -172,6 +207,65 @@ def page_number(value):
     return int(value)
 
 
+def price_page(query, unit, descending, number, size):
+    # SQLite cannot order by a purchase-specific conversion. Rank exact fractions
+    # before pagination; fetch full details only for the selected page.
+    ranked, missing = [], []
+    fields = ("pk", "unit", "quantity", "cents", "legacy_quantities")
+    for pk, source, qty, cents, legacy in query.order_by("-date", "-pk").values_list(*fields).iterator():
+        rate = pr.rate_for(source, qty, cents, unit, legacy)
+        if rate is None:
+            missing.append(pk)
+        else:
+            ranked.append((rate.value, pk))
+    ranked.sort(key=lambda item: item[0], reverse=descending)
+    ids = [pk for _, pk in ranked] + missing
+    page = Paginator(ids, size).get_page(number)
+    by_id = query.select_related("category").in_bulk(page.object_list)
+    return page, [by_id[pk] for pk in page if pk in by_id]
+
+
+def order_list(user, params, category=None):
+    base = Purchase.objects.live().filter(category__book__owner=user)
+    if category is not None:
+        base = base.filter(category=category)
+    query = filter_purchases(base, params)
+    unit = params.get("unit") or (pr.default_unit(category) if category else "sheet")
+    if unit not in pr.UNITS:
+        raise pr.Invalid("请选择有效的比较单位。")
+    size = page_number(params.get("size", "20"))
+    number = page_number(params.get("page", "1"))
+    if size not in (20, 50, 100) or number < 1:
+        raise pr.Invalid("页码或每页笔数无效。")
+    sort = params.get("sort", "-date")
+    ordering = {"-date": ("-date", "-pk"), "date": ("date", "pk"),
+                "-amount": ("-cents", "-date", "-pk"), "amount": ("cents", "-date", "-pk")}
+    if sort in ("price", "-price"):
+        page, purchases = price_page(query, unit, sort == "-price", number, size)
+    elif sort in ordering:
+        page = Paginator(query.select_related("category").order_by(*ordering[sort]), size).get_page(number)
+        purchases = page.object_list
+    else:
+        raise pr.Invalid("请选择有效的排序方式。")
+
+    rows = []
+    for purchase in purchases:
+        cat = purchase.category
+        row = order_row(cat, purchase, unit, None)
+        original = pr.rate_for(purchase.unit, purchase.quantity, purchase.cents, purchase.unit)
+        row.update(category=cat.pk, category_name=cat.name, archived=cat.archived,
+                   packaging=pr.describe(cat, purchase.spec),
+                   original_price=pr.fixed(original.value, pr.UNITS[purchase.unit][3]))
+        rows.append(row)
+    result = dict(rows=rows, total=page.paginator.count, page=page.number, pages=page.paginator.num_pages,
+                  size=size, unit=unit, sort=sort)
+    if params.get("choices") == "1":
+        result.update(channels=list(base.order_by("channel").values_list("channel", flat=True).distinct()),
+                      promos=list(base.order_by("promo").values_list("promo", flat=True).distinct()),
+                      products=list(base.exclude(product="").order_by("product").values_list("product", flat=True).distinct()))
+    return result
+
+
 def history(cat, params):
     unit, q, key = scope(cat, params)
     result = dict(revision=cat.version, unit=unit)
@@ -179,19 +273,22 @@ def history(cat, params):
     if details:
         if params.get("revision") != str(cat.version):
             raise StaleHistory("实购记录已更新，请重新加载历史。")
-        low = minimum(cat, unit, q, key)
+        low = statistics(cat, unit, q, key).low
     else:
         points = []
-        low, count, ties = scan(q, unit, points)
+        stats, count, ties = scan(q, unit, points)
+        low = stats.low
         result.update(points=points, total=count, low=low.pk if low else None, ties=ties,
-                      comparable=len(points), estimates=sum(p["estimated"] for p in points),
+                      comparable=len(points), estimates=stats.estimates, stats=stats.prices(pr.UNITS[unit][3]),
                       channels=list(cat.purchases.live().order_by("channel").values_list("channel", flat=True).distinct()),
-                      promos=list(cat.purchases.live().order_by("promo").values_list("promo", flat=True).distinct()))
+                      promos=list(cat.purchases.live().order_by("promo").values_list("promo", flat=True).distinct()),
+                      products=list(cat.purchases.live().exclude(product="").order_by("product").values_list("product", flat=True).distinct()))
     if "record" in params:
         page = q.filter(pk=page_number(params["record"]))
     else:
         start = page_number(params.get("offset", "0"))
-        page = list(q.order_by("-date", "-pk")[start:start+PAGE_SIZE])
+        limit = 3 if not details and params.get("preview") == "1" else PAGE_SIZE
+        page = list(q.order_by("-date", "-pk")[start:start+limit])
         page.reverse()  # retain chronological API order within each newest-first page
     result["rows"] = [order_row(cat, p, unit, low) for p in page]
     if not details:
@@ -201,16 +298,31 @@ def history(cat, params):
             extra.add(page_number(params["pick"]))
         extra.difference_update(row["id"] for row in result["rows"])
         result["pinned"] = [order_row(cat, p, unit, low) for p in q.filter(pk__in=extra)]
-        remember(cat, key, low)
+        remember(cat, key, stats)
     else:
         check_revision(cat)
     return result
 
 
+def comparison(current, reference, estimated, dp, label, name):
+    delta = current.value - reference
+    prefix = "按估算口径，" if current.estimated or estimated else ""
+    if not delta:
+        return prefix + f"与{name}单价持平。"
+    direction = "贵" if delta > 0 else "便宜"
+    text = f"比{name}{direction} {pr.fixed(abs(delta), dp)} {label}"
+    if reference:
+        pct = abs(delta) * 100 / reference
+        number = "不足 0.1" if pct < Fraction(1, 20) else pr.fixed(pct, 1).removesuffix(".0")
+        text += f"（{number}%）"
+    return prefix + text
+
+
 def quote(cat,params,body,existing=None):
     fields=entry_fields(cat,body,existing)
     unit,q,key=scope(cat,params)
-    low=minimum(cat,unit,q,key)
+    stats = statistics(cat, unit, q, key)
+    low = stats.low
     rate=pr.rate_for(fields["unit"],fields["quantity"],fields["cents"],unit,fields["legacy_quantities"])
     label,dp=pr.UNITS[unit][2:]
     out={'revision':cat.version,'minimum':pr.fixed(low.rate.value,dp) if low else None,'unit':unit,'label':label,'price':None,'estimated':False,'verdict':'本次计价单位与单价显示单位不能换算；仍可保存实购。','cap':None,'approximate_comparison':False}
@@ -218,12 +330,10 @@ def quote(cat,params,body,existing=None):
     out.update(price=pr.fixed(rate.value,dp),estimated=rate.estimated)
     if not low:
         out['verdict']='当前范围内没有可比实购。';return out
-    best=low.rate;delta=rate.value-best.value;approx=rate.estimated or best.estimated
-    if not delta:text='与当前最低单价持平。'
-    else:
-        text='比当前最低'+('贵 ' if delta>0 else '便宜 ')+pr.fixed(abs(delta),dp)+' '+label
-        if best.value:
-            pct=abs(delta)*100/best.value
-            text+='（'+('不足 0.1' if pct<1/20 else pr.fixed(pct,1).removesuffix('.0'))+'%）'
-    out.update(verdict=('按估算口径，' if approx else '')+text,cap=pr.money(pr.cap_cents(low.cents,rate,best)),approximate_comparison=approx)
+    best = low.rate
+    out.update(verdict=comparison(rate, best.value, best.estimated, dp, label, "当前最低"),
+               versus_average=comparison(rate, stats.average, stats.estimates, dp, label, "平均"),
+               versus_latest=comparison(rate, stats.latest.value, stats.latest.estimated, dp, label, "上次购买"),
+               cap=pr.money(pr.cap_cents(low.cents, rate, best)),
+               approximate_comparison=rate.estimated or best.estimated)
     return out

@@ -1,5 +1,7 @@
 import hashlib
 import logging
+import sqlite3
+from threading import Lock
 import unicodedata
 
 from django import forms
@@ -10,14 +12,14 @@ from django.contrib.sessions.models import Session
 from django.core.cache import cache
 from django.utils import timezone
 from django.utils.crypto import constant_time_compare
-from django.db import IntegrityError, transaction
-from django.http import Http404, HttpResponseForbidden
+from django.db import IntegrityError, connection, transaction
+from django.http import Http404, HttpResponseBadRequest, HttpResponseForbidden
 from django.shortcuts import redirect, render
 from django.views.decorators.cache import never_cache
 from django.views.decorators.debug import sensitive_post_parameters
 from django.views.decorators.http import require_http_methods
 
-from . import onboarding
+from . import backup, onboarding
 
 
 logger = logging.getLogger("pricebook")
@@ -31,6 +33,19 @@ def count_failure(key, timeout=300):
     except ValueError:  # expired between add and incr
         cache.add(key, 1, timeout)
         return 1
+
+
+def verify_password(request):
+    """Share the same account-wide throttle across sensitive actions."""
+    limit = f"account:verify:{request.user.pk}"
+    if cache.get(limit, 0) >= 8:
+        return 429, "验证次数较多，请在五分钟后重试。"
+    if not request.user.check_password(request.POST.get("current_password", "")):
+        if count_failure(limit) == 8:
+            logger.warning("账户管理密码验证已暂时限制。")
+        return 400, "当前登录账户的密码不正确。"
+    cache.delete(limit)
+    return 200, ""
 
 
 def login_keys(request):
@@ -126,16 +141,10 @@ def security(request, pk=None):
     if action not in allowed:
         context["error"] = "操作或账户状态有变，请重新核对。"
         return render(request, "account_security.html", context, status=409)
-    limit = f"account:verify:{request.user.pk}"
-    if cache.get(limit, 0) >= 8:
-        context["error"] = "验证次数较多，请在五分钟后重试。"
-        return render(request, "account_security.html", context, status=429)
-    if not request.user.check_password(request.POST.get("current_password", "")):
-        if count_failure(limit) == 8:
-            logger.warning("账户管理密码验证已暂时限制。")
-        context["error"] = "当前登录账户的密码不正确。"
-        return render(request, "account_security.html", context, status=400)
-    cache.delete(limit)
+    status, error = verify_password(request)
+    if error:
+        context["error"] = error
+        return render(request, "account_security.html", context, status=status)
     if action == "password" and not form.is_valid():
         return render(request, "account_security.html", context, status=400)
     with transaction.atomic():
@@ -161,3 +170,49 @@ def security(request, pk=None):
             request.session.pop("login_failures", None)
     logger.info("账户安全操作已完成：%s，操作者编号 %d，目标编号 %d。", action, request.user.pk, target.pk)
     return redirect(request.path+"?done="+action)
+
+
+_backup_lock = Lock()
+
+
+@sensitive_post_parameters()
+@never_cache
+@login_required
+@require_http_methods(["GET", "POST"])
+def backups(request):
+    if not request.user.is_active or not request.user.is_superuser:
+        return HttpResponseForbidden("仅管理员可管理备份。")
+    database = connection.settings_dict["NAME"]
+    context = {}
+    if request.method == "POST":
+        if request.POST.get("action") != "create":
+            return HttpResponseBadRequest("仅支持创建新备份。")
+        status, error = verify_password(request)
+        if error:
+            return render(request, "backups.html", {"error": error}, status=status)
+        actor = get_user_model().objects.filter(pk=request.user.pk, is_active=True, is_superuser=True).first()
+        if not actor or not constant_time_compare(actor.get_session_auth_hash(), request.user.get_session_auth_hash()):
+            return HttpResponseForbidden("账户状态有变，请重新登录。")
+        if not _backup_lock.acquire(blocking=False):
+            return render(request, "backups.html", {"error": "正在创建备份，请稍后刷新。"}, status=409)
+        try:
+            if not cache.add("backup:cooldown", True, 60):
+                return render(request, "backups.html", {"error": "请勿重复提交，一分钟内只能手动备份一次。"}, status=429)
+            try:
+                backup.manual_snapshot(database)
+            except (OSError, ValueError, sqlite3.Error, RuntimeError):
+                cache.delete("backup:cooldown")
+                logger.warning("手动备份失败，操作者编号 %d。", request.user.pk)
+                return render(request, "backups.html", {"error": "未能完成备份，请检查可用空间、目录权限或数据库完整性。"}, status=503)
+        finally:
+            _backup_lock.release()
+        logger.info("手动备份已完成，操作者编号 %d。", request.user.pk)
+        request.session["backup_created"] = True
+        return redirect("backups")
+    context["created"] = request.session.pop("backup_created", False)
+    try:
+        context["copies"] = backup.snapshot_list(database)
+    except (OSError, ValueError, RuntimeError):
+        context["error"] = "无法读取备份目录，请检查本机目录及权限。"
+        return render(request, "backups.html", context, status=503)
+    return render(request, "backups.html", context)

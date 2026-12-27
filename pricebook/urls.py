@@ -4,8 +4,11 @@ from book import accounts, views as v
 
 urlpatterns = [
     path('',v.home,name='home'),path('login/',v.SignIn.as_view(),name='login'),
+    path('orders/', v.home, name='orders'),
+    path('api/orders/', v.orders),
     path('setup/',accounts.first_owner,name='first-owner'),path('accounts/',accounts.users,name='accounts'),
     path('account/',accounts.security,name='account-security'),
+    path('accounts/backups/', accounts.backups, name='backups'),
     path('accounts/<int:pk>/',accounts.security,name='child-security'),
     path('logout/',LogoutView.as_view(),name='logout'),path('assets/<str:name>',v.asset),
     path('api/state/',v.ledger_state),path('api/categories/',v.create_category),

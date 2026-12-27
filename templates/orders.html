@@ -1,0 +1,52 @@
+<main id="order-page" aria-labelledby="order-title">
+  <header class="order-heading">
+    <div><h2 id="order-title" tabindex="-1">全部订单</h2><span id="order-total" class="order-count"></span></div>
+    <p class="sub" id="order-scope"></p>
+  </header>
+  <form id="order-filters" class="order-filters" autocomplete="off">
+    <div class="order-primary">
+      <label class="field">品类<select id="o-category"></select></label>
+      <label class="field">商品名称<input type="search" id="o-product" list="order-products" maxlength="80" placeholder="商品名或系列"></label>
+      <datalist id="order-products"></datalist>
+    </div>
+    <details id="order-advanced" open>
+      <summary id="order-filter-label">渠道、活动与购买日期</summary>
+      <div class="order-secondary">
+        <label class="field">购买渠道<select id="o-channel"></select></label>
+        <label class="field">活动名称<select id="o-promo"></select></label>
+        <label class="field">开始日期<input id="o-from" type="date"></label>
+        <label class="field">结束日期<input id="o-to" type="date"></label>
+      </div>
+      <div id="order-dates" class="quick-dates" role="group" aria-label="快捷日期"></div>
+    </details>
+    <div class="order-search-actions">
+      <button type="button" class="quiet-btn" id="order-clear">清除筛选</button>
+      <button class="quiet-btn order-submit" type="submit">查询订单</button>
+    </div>
+  </form>
+  <div id="order-notice" class="global-status" hidden role="status"></div>
+  <section class="order-results" aria-label="订单列表">
+    <div class="order-toolbar">
+      <label>排序<select id="o-sort">
+        <option value="-date">购买日期 · 最新</option><option value="date">购买日期 · 最早</option>
+        <option value="-amount">实付金额 · 从高到低</option><option value="amount">实付金额 · 从低到高</option>
+        <option value="price">比较单价 · 从低到高</option><option value="-price">比较单价 · 从高到低</option>
+      </select></label>
+      <label>比较单位<select id="o-unit"></select></label>
+      <label>每页<select id="o-size"><option value="20">20 笔</option><option value="50">50 笔</option><option value="100">100 笔</option></select></label>
+    </div>
+    <p id="order-hint" class="hint"></p>
+    <div id="order-state" class="empty" role="status">正在读取订单…</div>
+    <button type="button" id="order-retry" class="quiet-btn" hidden>重新加载订单</button>
+    <table id="order-table" aria-label="实购订单" hidden>
+      <thead><tr><th scope="col">购买日期</th><th scope="col">商品 / 品类</th><th scope="col">渠道</th><th scope="col">活动</th>
+        <th scope="col">购买数量</th><th scope="col">实付金额</th><th scope="col" id="order-price-head">比较单价</th><th scope="col">操作</th></tr></thead>
+    </table>
+    <nav id="order-pages" aria-label="订单翻页" hidden>
+      <span class="hint" id="order-position"></span>
+      <button type="button" class="quiet-btn" id="order-prev">上一页</button>
+      <label class="order-jump"><input id="o-page" type="number" inputmode="numeric" min="1" aria-label="跳转页码"><span id="order-page-count"></span></label>
+      <button type="button" class="quiet-btn" id="order-next">下一页</button>
+    </nav>
+  </section>
+</main>

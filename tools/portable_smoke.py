@@ -146,6 +146,22 @@ def run(exe, browser, app_python=None):
                     assert repeat.value.status==404;stale.close();print('PASS wrong/stale code rejected; only one first admin; duplicate launch refused',flush=True)
                     login(admin,a_phrase);page.get_by_role('link',name='账户管理').click();fields(page,member,m_phrase);page.get_by_role('button',name='创建子账户').click();expect(page.get_by_text('子账户已创建。')).to_be_visible();page.get_by_role('link',name='返回账本').click()
                     page.locator('#h-unit').select_option('hundred');page.get_by_role('navigation').get_by_role('button',name='记一笔／试算').click();page.locator('#amount').fill('24');page.locator('#e-unit').select_option('hundred');page.locator('#e-quantity').fill('24');page.locator('#packs').fill('24');page.locator('#sheets').fill('100');expect(page.locator('#q-price')).to_have_text('1.00');page.locator('#paid-mode').click();page.locator('#b-channel').fill('便携验收');page.locator('#go').click();expect(page.locator('#chart .point')).to_have_count(1);expect(page.locator('#min')).to_have_text('1.00')
+                    page.locator('#list-label').click();page.locator('#more-orders').click()
+                    expect(page.locator('#order-total')).to_contain_text('1 笔');page.locator('.order-toggle').click()
+                    expect(page.locator('.order-detail')).to_contain_text('24 包 × 100 抽')
+                    page.locator('#o-category').select_option(label='全部品类');expect(page.locator('#order-table')).to_contain_text('便携验收')
+                    page.locator('#orders-back').click();expect(page.locator('#more-orders')).to_be_visible()
+                    print('PASS portable order page, details, all categories and home return',flush=True)
+                    expect(page.locator('#stat-average')).to_have_text('1.00')
+                    page.get_by_role('button',name='再买一笔').click();expect(page.locator('#b-channel')).to_have_value('便携验收')
+                    page.goto(url+'/accounts/backups/');page.locator('[name=current_password]').fill(a_phrase)
+                    page.get_by_role('button',name='验证密码并创建备份').click()
+                    expect(page.get_by_role('status')).to_contain_text('已创建并校验')
+                    copies=list((data/'backups').glob('manual-*.sqlite3'));assert len(copies)==1
+                    with closing(sqlite3.connect(copies[0])) as snap:
+                        assert snap.execute('SELECT cents FROM book_purchase').fetchall()==[(2400,)]
+                    page.get_by_role('link',name='返回账本').click();expect(page.locator('#min')).to_have_text('1.00')
+                    print('PASS portable repeat purchase, average and validated manual snapshot',flush=True)
                     page.get_by_role('button',name='退出',exact=True).click();login(member,m_phrase);expect(page.get_by_role('link',name='账户管理')).to_have_count(0);expect(page.locator('#coverage')).to_contain_text('0 / 0');resp=page.goto(url+'/accounts/');assert resp.status==403
                     assert page.request.get(url+'/register/').status==404
                     print('PASS owner (6 characters) and child (4 characters) can sign in; child cannot manage accounts',flush=True)

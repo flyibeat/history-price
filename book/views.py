@@ -108,12 +108,12 @@ class SignIn(LoginView):
 @login_required
 @ensure_csrf_cookie
 def home(request):
-    return render(request, 'index.html', {'app_version': __version__})
+    return render(request, 'index.html', {'app_version': __version__, 'order_page': request.resolver_match.url_name == 'orders'})
 
 
 @require_GET
 def asset(request,name):
-    types={'site.css':'text/css; charset=utf-8','app.js':'text/javascript; charset=utf-8','login.js':'text/javascript; charset=utf-8'}
+    types={'site.css':'text/css; charset=utf-8','app.js':'text/javascript; charset=utf-8','orders.js':'text/javascript; charset=utf-8','login.js':'text/javascript; charset=utf-8','password.js':'text/javascript; charset=utf-8'}
     if name not in types:raise Http404
     response=FileResponse((BASE/'assets'/name).open('rb'),content_type=types[name])
     response['Cache-Control']='no-cache'
@@ -122,6 +122,13 @@ def asset(request,name):
 
 @api('GET')
 def ledger_state(request):return JsonResponse(service.state(request.user))
+
+
+@api("GET")
+def orders(request):
+    key = request.GET.get("category")
+    category = category_for(request, service.page_number(key)) if key else None
+    return JsonResponse(service.order_list(request.user, request.GET, category))
 
 
 @api('POST')
