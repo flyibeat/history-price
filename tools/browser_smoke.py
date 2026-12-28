@@ -148,6 +148,7 @@ def exercise(app_python,browser_path):
                     p.clock.set_fixed_time('2026-03-31T12:00:00+08:00')
                     field('quick-dates').get_by_text('近一个月').click();expect(field('f-from')).to_have_value('2026-02-28')
                     expect(field('f-to')).to_have_value('2026-03-31');expect(field('coverage')).to_contain_text('0 / 0')
+                    check_date_range(p,'f')
                     field('quick-dates').get_by_text('全部日期').click();expect(field('f-promo')).to_have_value('618')
                     expect(field('coverage')).to_contain_text('1 / 1');field('clear-filters').click()
                     p.get_by_role('button',name='再买一笔').click()
@@ -173,6 +174,7 @@ def exercise(app_python,browser_path):
                     assert not field('order-advanced').evaluate('d=>d.open')
                     field('order-filter-label').click();field('order-dates').get_by_text('近一个月').click()
                     expect(field('order-filter-label')).to_contain_text('已选 2 项')
+                    check_date_range(p,'o')
                     field('order-clear').click();assert not field('order-advanced').evaluate('d=>d.open')
                     field('o-category').select_option(label='全部品类');lines=field('order-table').locator('tbody');expect(lines).to_have_count(2)
                     lines.first.locator('.order-toggle').click();expect(lines.first).to_contain_text('24 包 × 100 抽')
@@ -194,6 +196,46 @@ def exercise(app_python,browser_path):
                     expect(field('open-trash')).to_contain_text('1');expect(field('orders')).not_to_contain_text('16.00 元')
                     print('PASS order cards, cross-category repeat, edit in place, cancel and soft delete',flush=True)
                     print('PASS category search, repeat purchase, product suggestions, date shortcuts and password toggle',flush=True)
+                    field('h-unit').select_option('jin')
+                    p.get_by_role('navigation').get_by_role('button',name='记一笔／试算').click()
+                    field('paid-mode').click()
+                    for key, title in [('b-channel','渠道'),('b-promo','活动'),('b-name','商品名')]:
+                        expect(field(key).locator('..')).to_have_text(title+'（选填）')
+                        expect(field(key)).to_have_value('')
+                        assert not field(key).evaluate('n=>n.required')
+                    assert not field('b-channel').get_attribute('list')
+                    expect(p.locator('#channels')).to_have_count(0)
+                    p.set_viewport_size({'width':320, 'height':640})
+                    unit_choices=field('e-unit').locator('option').all_text_contents()
+                    assert len(unit_choices)==11 and '元/公斤' in unit_choices and '元/斤' in unit_choices
+                    for label in unit_choices:
+                        field('e-unit').select_option(label=label)
+                        expect(field('quantity-unit')).to_have_text(label.removeprefix('元/'))
+                        field('e-quantity').fill('3')
+                        assert field('e-quantity').evaluate('''n=>{
+                            const input=n.getBoundingClientRect(), tag=n.nextElementSibling.getBoundingClientRect();
+                            const box=n.parentElement.getBoundingClientRect();
+                            return getComputedStyle(n).textAlign==='left' && input.width>30 && Math.abs(input.left-box.left)<=2 &&
+                                   input.right<=tag.left+0.5 && Math.abs(tag.right-box.right)<=2;
+                        }'''),label
+                    field('e-unit').select_option(label='元/斤');expect(field('quantity-unit')).to_have_text('斤')
+                    field('amount').fill('18');field('e-quantity').fill('3');field('q-unit').select_option('jin')
+                    expect(field('q-price')).to_have_text('6.00')
+                    expect(field('form-status')).not_to_contain_text('重新填写本次总量')
+                    field('go').click();expect(field('selected-record')).to_contain_text('3 斤')
+                    expect(field('min-source')).not_to_contain_text('· ·')
+                    expect(field('f-channel').locator('option')).to_have_text(['全部渠道','商场'])
+                    field('more-orders').click();expect(lines).to_have_count(3)
+                    expect(lines.first.locator('.ord-shop')).to_have_text('未填写')
+                    lines.first.locator('.order-toggle').click();lines.first.get_by_role('button',name='编辑此笔').click()
+                    expect(field('quantity-unit')).to_have_text('斤');expect(field('e-quantity')).to_have_value('3')
+                    expect(field('b-channel')).to_have_value('')
+                    field('b-channel').fill('X'*50);field('go').click()
+                    expect(field('f-channel').locator('option')).to_have_count(3)
+                    if not field('range').evaluate('n=>n.open'):field('scope-label').click()
+                    field('f-channel').select_option('X'*50);expect(field('scope-label')).to_contain_text('X'*50)
+                    assert field('range').evaluate('n=>n.scrollWidth<=n.clientWidth+1')
+                    print('PASS optional metadata, free channel, blank edit and all 11 quantity suffixes at 320px',flush=True)
                 finally:p.close()
             def check_desktop_panels():
                 heights=page.evaluate("""() => [...document.querySelectorAll('.workbench > .screen')].map(s => {
@@ -247,6 +289,27 @@ def exercise(app_python,browser_path):
                 page.set_viewport_size({'width':900,'height':570})
                 check_menus()
                 print('PASS pinyin-sorted category menus, six visible rows, keyboard, sync and reload',flush=True)
+            def check_date_range(p, prefix):
+                previous = p.viewport_size
+                try:
+                    for width in (320, 375, 390, 430, 480, 481, 768, 899, 900, 1280):
+                        p.set_viewport_size({'width':width, 'height':780})
+                        a, b = p.evaluate('''prefix => ['from','to'].map(k => {
+                            const el=document.getElementById(prefix+'-'+k);
+                            const r=el.getBoundingClientRect(), parent=el.closest('label').getBoundingClientRect();
+                            return {left:r.left,top:r.top,right:r.right,bottom:r.bottom,width:r.width,
+                                    inside:r.left>=parent.left-1 && r.right<=parent.right+1};
+                        })''',prefix)
+                        assert a['inside'] and b['inside'] and min(a['width'],b['width'])>120, (prefix,width,a,b)
+                        if width<900:
+                            assert a['bottom']<b['top'] and abs(a['left']-b['left'])<1, (prefix,width,a,b)
+                        else:
+                            assert a['right']<b['left'] and abs(a['top']-b['top'])<1, (prefix,width,a,b)
+                        assert p.evaluate('document.documentElement.scrollWidth<=innerWidth'), (prefix,width)
+                finally:
+                    p.set_viewport_size(previous)
+                print('PASS date range alignment and containment at phone and desktop widths:',prefix,flush=True)
+
             def check_pricing_layout():
                 for mode in ('trial-mode','paid-mode'):
                     loc(mode).click()
@@ -621,8 +684,8 @@ def exercise(app_python,browser_path):
                     tab('品类历史');loc('h-cat').select_option(label='洗衣液');text('min-unit','元/千克')
                     tab('记一笔／试算')
                     expect(loc('e-unit')).to_have_value('kilo');expect(loc('e-quantity')).to_have_value('')
-                    expect(page.locator('label:has(#e-quantity)')).to_contain_text('本次总量（例如总重量、总抽数）')
-                    expect(loc('e-quantity')).to_have_attribute('placeholder','填写该单位的总量')
+                    text('quantity-label','本次总量');text('quantity-unit','公斤')
+                    expect(loc('e-quantity')).to_have_attribute('aria-describedby','quantity-unit')
                     if loc('measure').input_value()!='kg':loc('measure').select_option('kg')
                     loc('e-unit').select_option('liter');loc('e-quantity').fill('3')
                     loc('measure').select_option('g');expect(loc('e-unit')).to_have_value('gram')
@@ -632,6 +695,7 @@ def exercise(app_python,browser_path):
                     expect(loc('e-unit')).to_have_value('kilo');expect(loc('e-quantity')).to_have_value('')
                     for packaging,pricing in [('L','liter'),('mL','ml'),('g','gram'),('kg','kilo')]:
                         loc('measure').select_option(packaging);expect(loc('e-unit')).to_have_value(pricing)
+                        text('quantity-unit',{'kg':'公斤','g':'克','L':'升','mL':'毫升'}[packaging])
                     loc('e-unit').select_option('liter');expect(loc('measure')).to_have_value('kg')
                     loc('e-quantity').fill('3')
                     loc('e-cat').select_option(label='抽纸');expect(loc('measure')).to_have_count(0)

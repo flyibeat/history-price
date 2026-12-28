@@ -22,6 +22,21 @@ class SafeSnapshot(TransactionTestCase):
             original=bak.read_bytes()
             with self.assertRaises(ValueError):snapshot(src,bak)
             self.assertEqual(bak.read_bytes(),original)
+    def test_snapshot_roundtrip_with_optional_fields_blank(self):
+        user = get_user_model().objects.create_user("empty-metadata")
+        Purchase.objects.create(category=notebook(user).categories.first(), date="2026-03-05",
+                                channel="", product="", cents=1800, unit="jin", quantity="3", spec={})
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source, saved, restored = (root / name for name in ("source.db", "backup.db", "restored.db"))
+            with closing(sqlite3.connect(source)) as target:
+                connection.connection.backup(target)
+            snapshot(source, saved)
+            snapshot(saved, restored)
+            with closing(sqlite3.connect(restored)) as db:
+                row = db.execute("SELECT channel, promo, product, unit, quantity FROM book_purchase").fetchone()
+                self.assertEqual(row, ("", "无活动", "", "jin", "3"))
+
     def test_browser_snapshots_are_valid_new_files_and_only_metadata_is_listed(self):
         owner = get_user_model().objects.create_user("fixture")
         notebook(owner)

@@ -46,7 +46,7 @@ def entry_fields(cat,body,existing=None):
 def purchase_fields(cat,body,existing=None):
     fields=entry_fields(cat,body,existing)
     return dict(**fields, date=pr.iso_date(body.get("date")),
-                channel=pr.clean_text(body.get("channel"),"渠道",50),
+                channel=pr.clean_text(body.get("channel",""),"渠道",50,False),
                 promo=pr.clean_text(body.get("promo",""),"活动",50,False) or "无活动",
                 product=pr.clean_text(body.get("product",""),"商品名",80,False))
 
@@ -260,7 +260,7 @@ def order_list(user, params, category=None):
     result = dict(rows=rows, total=page.paginator.count, page=page.number, pages=page.paginator.num_pages,
                   size=size, unit=unit, sort=sort)
     if params.get("choices") == "1":
-        result.update(channels=list(base.order_by("channel").values_list("channel", flat=True).distinct()),
+        result.update(channels=list(base.exclude(channel="").order_by("channel").values_list("channel", flat=True).distinct()),
                       promos=list(base.order_by("promo").values_list("promo", flat=True).distinct()),
                       products=list(base.exclude(product="").order_by("product").values_list("product", flat=True).distinct()))
     return result
@@ -280,7 +280,7 @@ def history(cat, params):
         low = stats.low
         result.update(points=points, total=count, low=low.pk if low else None, ties=ties,
                       comparable=len(points), estimates=stats.estimates, stats=stats.prices(pr.UNITS[unit][3]),
-                      channels=list(cat.purchases.live().order_by("channel").values_list("channel", flat=True).distinct()),
+                      channels=list(cat.purchases.live().exclude(channel="").order_by("channel").values_list("channel", flat=True).distinct()),
                       promos=list(cat.purchases.live().order_by("promo").values_list("promo", flat=True).distinct()),
                       products=list(cat.purchases.live().exclude(product="").order_by("product").values_list("product", flat=True).distinct()))
     if "record" in params:

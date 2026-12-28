@@ -30,6 +30,44 @@ class LedgerAPI(TestCase):
         self.buy();q=self.post(f'/api/quote/{self.k}/?unit=hundred',{'amount':'17.10','unit':'hundred','quantity':'18','spec':{'packs':24,'sheets':75}});self.assertEqual((q.json()['price'],q.json()['cap']),('0.95','18.00'));self.assertEqual(self.hist()['total'],1);self.buy('17.10',24,75);h=self.hist('?unit=hundred');self.assertEqual((h['comparable'],next(r['price'] for r in h['rows'] if r['id']==h['low'])),(2,'0.95'))
     def test_missing_specs_remain_in_editable_list(self):
         self.buy();h=self.hist('?unit=gram');self.assertEqual((h['total'],h['comparable'],h['low']),(1,0,None));self.assertIsNone(h['rows'][0]['price']);self.assertEqual(h['rows'][0]['amount'],'24.00')
+    def test_optional_purchase_metadata_and_channel_filters(self):
+        url = f"/api/buy/{self.k}/"
+        data = dict(request_id=str(uuid.uuid4()), date="2026-03-05", unit="jin",
+                    quantity="3", amount="18.00", spec={})
+        saved = self.post(url, data)
+        self.assertEqual(saved.status_code, 201)
+        pk = saved.json()["id"]
+        replay = self.post(url, dict(data, channel="  ", promo=" ", product=""))
+        self.assertTrue(replay.json()["replayed"])
+        row = self.hist("?unit=jin")["rows"][0]
+        self.assertEqual((row["channel"], row["promo"], row["product"], row["price"]),
+                         ("", "无活动", "", "6.00"))
+        self.assertEqual(self.hist()["channels"], [])
+        self.buy(channel="自填店铺", product="其他商品")
+        self.assertEqual(self.hist()["channels"], ["自填店铺"])
+        self.assertEqual(self.hist("?channel=自填店铺")["total"], 1)
+        listing = self.client.get("/api/orders/", {"choices": 1}).json()
+        self.assertEqual((listing["total"], listing["channels"]), (2, ["自填店铺"]))
+        self.assertEqual(next(r for r in listing["rows"] if r["id"]==pk)["channel"], "")
+        edit = dict(data, action="update", version=1, channel="  随便取的店名  ", promo="大促", product="鲜果")
+        self.assertEqual(self.post(f"{url}{pk}/", edit).status_code, 200)
+        self.assertEqual(Purchase.objects.get(pk=pk).channel, "随便取的店名")
+        edit.update(version=2, channel="", promo="", product="")
+        self.assertEqual(self.post(f"{url}{pk}/", edit).status_code, 200)
+        exported = self.client.get("/export.csv").content.decode("utf-8-sig")
+        rows = list(csv.DictReader(io.StringIO(exported)))
+        last = next(r for r in rows if r["购买日期"]==data["date"])
+        self.assertEqual((last["渠道"], last["活动"], last["商品"]), ("", "无活动", ""))
+
+    def test_optional_channel_does_not_disable_purchase_validation(self):
+        data = dict(request_id=str(uuid.uuid4()), date="2026-03-05", unit="jin",
+                    quantity="3", amount="18.00", spec={})
+        for change in ({"date":""}, {"amount":""}, {"quantity":"0"}, {"channel":None},
+                       {"channel":"店"*51}, {"channel":"店名\n"}, {"promo":"字"*51}, {"product":"字"*81}):
+            with self.subTest(change=change):
+                self.assertEqual(self.post(f"/api/buy/{self.k}/", {**data,**change}).status_code, 400)
+        self.assertFalse(Purchase.objects.exists())
+
     def test_scoped_statistics_and_suggestions(self):
         self.buy("12", quantity="3", product="原包装", date="2025-01-02")
         self.buy("10", quantity="1", product="新包装", date="2025-01-02")

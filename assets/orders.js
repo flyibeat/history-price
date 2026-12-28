@@ -47,7 +47,7 @@ export function createOrderPage({api, esc, options, optionsWithFilter, today, pr
    `<tbody data-id="${r.id}"><tr class="order-line">`,
    `<td class="ord-day">${esc(r.date)}</td>`,
    `<td class="ord-name"><strong>${title}</strong><small>${r.product?category:''}${tag}</small></td>`,
-   `<td class="ord-shop">${esc(r.channel)}</td><td class="ord-promo">${esc(r.promo)}</td>`,
+   `<td class="ord-shop">${esc(r.channel||'未填写')}</td><td class="ord-promo">${esc(r.promo)}</td>`,
    `<td class="ord-qty">${qty}</td><td class="ord-amount">¥${esc(r.amount)}</td>`,
    `<td class="ord-rate${r.price===null?' unavailable':''}">${price}<small>${r.price===null?'':esc(label(unit))}</small></td>`,
    `<td class="ord-action"><button type="button" class="order-toggle" data-action="toggle" aria-expanded="false" aria-controls="order-detail-${r.id}">详情</button></td>`,
@@ -57,7 +57,7 @@ export function createOrderPage({api, esc, options, optionsWithFilter, today, pr
  function details(r){
   const value=r.price===null?'当前单位不可换算':(r.estimated?'约 ':'')+r.price+' '+label(field('unit').value);
   const facts=[
-   ['商品名称',r.product||r.category_name],['品类',r.category_name],['购买日期',r.date],['购买渠道',r.channel],
+   ['商品名称',r.product||r.category_name],['品类',r.category_name],['购买日期',r.date],['购买渠道',r.channel||'未填写'],
    ['活动名称',r.promo],['包装规格',r.packaging],['原始数量',r.entry_quantity+' '+label(r.entry_unit).replace('元/','')],
    ['实付金额',r.amount+' 元'],['原单单价',r.original_price+' '+label(r.entry_unit)],['比较单价',value]
   ];

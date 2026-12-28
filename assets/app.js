@@ -21,7 +21,10 @@ const unitLabel=()=>meta.units[state.unit]?.label||'';
 const quoteUnit=()=>state.quoteUnit||state.unit;
 function options(el, pairs, value){el.replaceChildren(...pairs.map(([v,n])=>new Option(n,String(v))));el.value=String(value??'');}
 function message(text=''){const el=$('app-status');el.textContent=text;el.hidden=!text;}
-function formMsg(text,err=false){$('form-status').textContent=text;$('form-status').className='message'+(err?' error':'');}
+function formMsg(text,err=false){
+ const el=$('form-status');el.removeAttribute('data-unit-notice');
+ el.textContent=text;el.className='message'+(err?' error':'');
+}
 function utcDay(s){return Date.parse(s+'T00:00:00Z');}
 function today(){const d=new Date();return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');}
 function uuid(){if(crypto.randomUUID)return crypto.randomUUID();const b=crypto.getRandomValues(new Uint8Array(16));b[6]=b[6]&15|64;b[8]=b[8]&63|128;const s=Array.from(b,x=>x.toString(16).padStart(2,'0')).join('');return [s.slice(0,8),s.slice(8,12),s.slice(12,16),s.slice(16,20),s.slice(20)].join('-');}
@@ -127,6 +130,10 @@ function categoryOrder(pinned){
  const priority=c=>Number(!c.archived&&pinned.has(c.id));
  return (a,b)=>priority(b)-priority(a)||pinyin.compare(a.name,b.name);
 }
+function syncQuantityUnit(){
+ const label=$('e-unit').selectedOptions[0]?.textContent||'';
+ $('quantity-unit').textContent=label.replace(/^元\//,'');
+}
 function selectors(){
  // Sort menu copies only: the initial category and saved choices are independent of display order.
  const c=cat(), menu=meta.categories.filter(x=>!x.archived||x.id===state.id).sort(categoryOrder(pinnedCategories()));
@@ -134,7 +141,11 @@ function selectors(){
  const choices=menu.filter(x=>!x.archived).map(x=>[x.id,x.name]);
  historyCategories(browse,c?.id);
  entryCategories(choices,editable()?c.id:'');
- const u=(c?.units||[]).map(k=>[k,meta.units[k].label]);options($('h-unit'),u,state.unit);options($('e-unit'),u,state.entryUnit);options($('q-unit'),u,quoteUnit());
+ const u=(c?.units||[]).map(k=>[k,meta.units[k].label]);
+ options($('h-unit'),u,state.unit);options($('q-unit'),u,quoteUnit());
+ // 公斤 and 千克 share one stored unit. Keep historical labels and conversion factors unchanged.
+ options($('e-unit'),u.map(([k,label])=>[k,k==='kilo'?'元/公斤':label]),state.entryUnit);
+ syncQuantityUnit();
  $('h-empty').hidden=!!c;$('h-panel').hidden=!c;$('e-panel').hidden=!editable();$('e-empty').hidden=editable();$('archive-note').hidden=!c?.archived;$('archive-note').textContent=c?.archived?'已移除 · '+c.name+'。仅可查历史，恢复后可继续录入。':'';
  if(!editable()){$('entry-badge').textContent=c?'只读':'暂无品类';$('e-empty-title').textContent=c?'已移除品类不能录入':'暂无可用品类';$('e-empty-note').textContent='可以新增或恢复品类，再继续试算和记实购。';$('return-active').hidden=!active().length;}
  const mixed=['gram','kilo','jin','liter','ml'].includes(state.unit);$('liquid-rule').hidden=!mixed;$('liquid-rule').textContent=mixed?'重量与容量按 '+meta.liquid_rule+' 近似换算；其他单位仅在有订单换算依据时参与比价。':'';
@@ -280,7 +291,7 @@ function graph(rows){
   const r=point.group[0], count=point.group.length;
   const heading=(r.product||cat().name)+(count>1?' · 同价 '+count+' 笔，点选切换':'');
   const price=(r.estimated?'约 ':'')+r.price+' '+unitLabel();
-  tip.innerHTML='<strong>'+esc(heading)+'</strong><span>'+esc([r.date,r.channel,r.promo].join(' · '))+'</span><b>实付 '+esc(r.amount)+' 元 · '+esc(price)+'</b>';
+  tip.innerHTML='<strong>'+esc(heading)+'</strong><span>'+esc([r.date,r.channel,r.promo].filter(Boolean).join(' · '))+'</span><b>实付 '+esc(r.amount)+' 元 · '+esc(price)+'</b>';
   const pos=new DOMPoint(point.x,point.y).matrixTransform(plot.getScreenCTM());
   const bounds=plot.closest('figure').getBoundingClientRect();
   const top=pos.y-bounds.top,spaceAbove=pos.y-plot.getBoundingClientRect().top;
@@ -335,7 +346,7 @@ function selected(){
  markSelected();
  if(!r){el.textContent='当前没有购买记录。';return;}
  const rate=r.price===null?'当前比较单位不可换算':(r.estimated?'约 ':'')+r.price+' '+unitLabel();
- el.innerHTML='<div class="row-head"><strong>'+esc(r.product||cat().name)+'</strong><span class="tag">'+(r.lowest?'最低价记录':'选中记录')+(r.estimated?' · 估算':'')+'</span></div><p class="meta">'+esc([r.date,r.channel,r.promo].join(' · '))+'</p><p class="sub">'+esc(r.summary)+' · 实付 '+esc(r.amount)+' 元 · '+esc(rate)+'</p>'+(editable()?'<div class="purchase-actions">'+btn('repeat-purchase','再买一笔','repeat')+btn('edit-purchase','编辑此笔')+btn('delete-purchase','删除此笔','danger-text')+'</div>':'');
+ el.innerHTML='<div class="row-head"><strong>'+esc(r.product||cat().name)+'</strong><span class="tag">'+(r.lowest?'最低价记录':'选中记录')+(r.estimated?' · 估算':'')+'</span></div><p class="meta">'+esc([r.date,r.channel,r.promo].filter(Boolean).join(' · '))+'</p><p class="sub">'+esc(r.summary)+' · 实付 '+esc(r.amount)+' 元 · '+esc(rate)+'</p>'+(editable()?'<div class="purchase-actions">'+btn('repeat-purchase','再买一笔','repeat')+btn('edit-purchase','编辑此笔')+btn('delete-purchase','删除此笔','danger-text')+'</div>':'');
  if(state.del===r.id)el.insertAdjacentHTML('beforeend','<div class="inline-op"><p>将 '+esc(r.date)+' 实付 '+esc(r.amount)+' 元的这笔实购移入回收站？可随时恢复。</p><div class="purchase-actions">'+btn('cancel-delete','取消')+btn('confirm-delete','确认移入回收站','danger-text')+'</div></div>');
 }
 function renderPreview(h){
@@ -346,7 +357,7 @@ function renderPreview(h){
   return '<li><button type="button" data-rec="'+r.id+'">'+
    '<span class="row-head"><strong>'+esc(r.product||cat().name)+'</strong><span class="price-num">'+esc(rate)+'</span></span>'+
    '<span class="order-total">'+esc(purchaseTotal(r))+'</span>'+
-   '<span class="meta">'+esc([r.date,r.channel,r.promo].join(' · '))+'</span>'+
+   '<span class="meta">'+esc([r.date,r.channel,r.promo].filter(Boolean).join(' · '))+'</span>'+
    '</button></li>';
  }).join('');
  $('orders').innerHTML=list||'<li class="hint">当前没有符合条件的实购。</li>';
@@ -373,11 +384,11 @@ function renderHistory(h,pick){
  const low=h.lookup.get(h.low),limited=Object.values(state.filters).some(Boolean);
  h.lowRecord=low;h.overlap=new Map();
  $('min-label').textContent=(limited?'筛选内最低单价':'历史最低单价')+(low?.estimated?'（估算）':'');$('min').textContent=low?.price||'—';$('min-unit').textContent=unitLabel();$('coverage').textContent='可比 '+h.comparable+' / '+h.total+' 笔实购'+(h.estimates?' · '+h.estimates+' 笔估算':'');const ties=h.ties;
- $('min-source').textContent=low?[low.date,low.channel,low.promo,...(ties>1?[ties+' 笔并列']:[])].join(' · '):'当前范围没有可比实购。';$('chart-unit').textContent=unitLabel()+' · 按购买日期';initChart(h);
+ $('min-source').textContent=low?[low.date,low.channel,low.promo,...(ties>1?[ties+' 笔并列']:[])].filter(Boolean).join(' · '):'当前范围没有可比实购。';$('chart-unit').textContent=unitLabel()+' · 按购买日期';initChart(h);
  $('chart-caption').textContent=h.estimates?'圆点为准确换算，菱形为重量与容量的近似折算。点选可查原单位和原规格。':h.total&&!h.comparable?'当前单位下没有可比数据，原订单仍在购买明细中。':h.comparable===1?'仅一笔可比实购，只显示一个点。':'按实购日期显示，未购买的日期不补点。';
  if(h.overlap.size)$('chart-caption').textContent+=' 同日同价的点显示笔数，点选后可切换原单。';
  optionsWithFilter($('f-channel'),h.channels,'全部渠道',state.filters.channel);optionsWithFilter($('f-promo'),h.promos,'全部活动',state.filters.promo);
- for(const [id,vals] of [['products',h.products],['channels',['京东','拼多多','天猫',...h.channels]],['promos',['无活动','618','双十一','双十二',...h.promos]]])$(id).replaceChildren(...[...new Set(vals)].map(v=>new Option(v,v)));
+ for(const [id,vals] of [['products',h.products],['promos',['无活动','618','双十一','双十二',...h.promos]]])$(id).replaceChildren(...[...new Set(vals)].map(v=>new Option(v,v)));
  state.selected=h.lookup.has(pick)?pick:h.low??h.rows[0]?.id??null;state.del=null;selected();
 }
 function clearQuote(){
@@ -523,16 +534,29 @@ $('same-orders').onchange=e=>showRow(Number(e.target.value));
 $('orders').addEventListener('click',e=>{const n=e.target.closest('[data-rec]');if(n)showRow(Number(n.dataset.rec));});
 $('chart').onkeydown=e=>{if(e.key===' '||e.key==='Enter'){const n=e.target.closest('[data-rec]');if(n){e.preventDefault();showRow(Number(n.dataset.rec));}}};
 for(const id of ['h-cat','e-cat'])$(id).onchange=run(e=>changeCat(Number(e.target.value)));$('h-unit').onchange=run(e=>changeUnit(e.target.value));$('q-unit').onchange=e=>{const v=e.target.value;if(!cat()?.units.includes(v))return;state.quoteUnit=v===state.unit?'':v;rememberPrefs();scheduleQuote();};
-$('e-unit').onchange=e=>{
- if(state.entryUnit===e.target.value)return;state.entryUnit=e.target.value;rememberPrefs();
- if($('e-quantity').value){$('e-quantity').value='';formMsg('计价单位已更改，请按新单位重新填写本次总量。');}
+function clearUnitNotice(){
+ if($('form-status').hasAttribute('data-unit-notice'))formMsg('');
+}
+function setEntryUnit(next,fromPackaging=false){
+ if(state.entryUnit===next||!cat()?.units.includes(next))return;
+ const unit=$('e-unit'),qty=$('e-quantity'),hadQuantity=!!qty.value.trim();
+ state.entryUnit=unit.value=next;qty.value='';syncQuantityUnit();rememberPrefs();
+ clearUnitNotice();
+ if(!hadQuantity&&!fromPackaging)return;
+ const lead=fromPackaging?'本次计价单位已同步为'+unit.selectedOptions[0].textContent+'；':'计价单位已更改，';
+ formMsg(lead+(hadQuantity?'请按新单位重新填写本次总量。':'仍可单独调整。'));
+ $('form-status').setAttribute('data-unit-notice','');
+}
+$('e-unit').onchange=e=>{setEntryUnit(e.target.value);scheduleQuote();};
+for(const k of ['channel','promo','from','to'])$('f-'+k).onchange=run(async()=>{readFilters();await refreshHistory();});$('f-product').oninput=()=>{readFilters();invalidateHistory();clearTimeout(filterTimer);filterTimer=setTimeout(run(()=>refreshHistory()),180);};$('clear-filters').onclick=run(async()=>{resetFilters();await refreshHistory();});
+$('draft').addEventListener('input',e=>{
+ if(e.target.id==='e-quantity'&&e.target.value.trim())clearUnitNotice();
+ if(['amount','e-quantity'].includes(e.target.id)||e.target.closest('#specs'))scheduleQuote();
+});
+$('specs').onchange=e=>{
+ if(e.target.id==='measure')setEntryUnit({kg:'kilo',g:'gram',L:'liter',mL:'ml'}[e.target.value],true);
  scheduleQuote();
 };
-for(const k of ['channel','promo','from','to'])$('f-'+k).onchange=run(async()=>{readFilters();await refreshHistory();});$('f-product').oninput=()=>{readFilters();invalidateHistory();clearTimeout(filterTimer);filterTimer=setTimeout(run(()=>refreshHistory()),180);};$('clear-filters').onclick=run(async()=>{resetFilters();await refreshHistory();});
-$('draft').addEventListener('input',e=>{if(['amount','e-quantity'].includes(e.target.id)||e.target.closest('#specs'))scheduleQuote();});$('specs').onchange=e=>{
- if(e.target.id==='measure'){const next={kg:'kilo',g:'gram',L:'liter',mL:'ml'}[e.target.value],unit=$('e-unit'),option=[...unit.options].find(x=>x.value===next);
-  if(option&&state.entryUnit!==next){const hadQuantity=!!$('e-quantity').value.trim();state.entryUnit=next;unit.value=next;rememberPrefs();if(hadQuantity)$('e-quantity').value='';formMsg('本次计价单位已同步为'+option.textContent+'；'+(hadQuantity?'请按新单位重新填写本次总量。':'仍可单独调整。'));}}
- scheduleQuote();};
 $('trial-mode').onclick=()=>{if(state.edit&&!confirm('放弃尚未保存的编辑，转为试算？'))return;state.edit=null;state.mode='trial';modeUI();scheduleQuote();formMsg('');};$('paid-mode').onclick=()=>{state.mode='paid';modeUI();scheduleQuote();};$('cancel-edit').onclick=run(()=>activate(state.id));
 document.querySelectorAll('.mobile-nav button').forEach(b=>b.onclick=()=>navigate(b.dataset.view));$('return-active').onclick=run(()=>activate(active()[0]?.id??null));
 // Acknowledged writes are final. A failed read may only retry the read.
@@ -591,7 +615,7 @@ $('selected-record').onclick=run(async e=>{const op=e.target.closest('[data-op]'
  else if(op==='delete-purchase'||op==='cancel-delete'){state.del=op==='delete-purchase'?r.id:null;selected();}
  else if(op==='confirm-delete'&&state.del===r.id)await writePurchase('/api/buy/'+state.id+'/'+r.id+'/',{action:'delete',confirm:true,version:r.version},'已移入回收站，可在页面顶部恢复。');
 });
-$('draft').onsubmit=async e=>{e.preventDefault();if(state.busy||!editable()||!quoteOK)return;if(state.mode==='trial'){state.mode='paid';modeUI();scheduleQuote();formMsg('补全购买日期和渠道，再确认保存。');$('b-date').focus();return;}
+$('draft').onsubmit=async e=>{e.preventDefault();if(state.busy||!editable()||!quoteOK)return;if(state.mode==='trial'){state.mode='paid';modeUI();scheduleQuote();formMsg('请核对购买日期和实付金额，再确认保存。');$('b-date').focus();return;}
  const id=state.id,editing=state.edit;
  const data={amount:$('amount').value.trim(),unit:state.entryUnit,quantity:$('e-quantity').value.trim(),spec:specInput(),date:$('b-date').value,channel:$('b-channel').value.trim(),promo:$('b-promo').value.trim(),product:$('b-name').value.trim()};let url='/api/buy/'+id+'/';if(editing){url+=editing.id+'/';Object.assign(data,{action:'update',version:editing.version});}else data.request_id=state.key;
  await writePurchase(url,data,editing?'实购修改已保存。':'实购已保存。');
@@ -603,7 +627,7 @@ function showTrashCount(count){
 }
 function trashRow(item){
  const title=item.product?item.category_name+' · '+item.product:item.category_name;
- const details=[item.date,item.channel,item.promo].join(' · ');
+ const details=[item.date,item.channel,item.promo].filter(Boolean).join(' · ');
  const actions=item.archived?
   '<p class="hint">原品类已移除，请先恢复品类。</p>'+btn('manage-archived','去管理品类'):
   btn('restore-order','恢复原单','restore-order')+btn('purge-order','彻底删除','danger-text');
@@ -640,7 +664,7 @@ $('trash-next').onclick=()=>loadTrash(trashPage+1);
 $('trash-reload').onclick=()=>loadTrash(trashPage);
 function confirmPurge(row,item){
  const actions=row.querySelector('.m-actions');
- const warning='彻底删除 '+item.date+' 在'+item.channel+'实付 '+item.amount+' 元的订单？删除后无法从回收站恢复。';
+ const warning='彻底删除 '+item.date+(item.channel?' 在'+item.channel:'')+' 实付 '+item.amount+' 元的订单？删除后无法从回收站恢复。';
  actions.hidden=true;row.insertAdjacentHTML('beforeend','<div class="inline-op" role="alert"><p>'+esc(warning)+'</p><div class="m-actions">'+
   btn('cancel-purge','取消')+btn('confirm-order-purge','确认彻底删除','danger-text')+'</div></div>');
  row.querySelector('[data-op=cancel-purge]').focus();
